@@ -1,0 +1,58 @@
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { HttpException } from '@nestjs/common';
+import type { Database } from './database.js';
+import type { Config } from './config.js';
+
+export type Identity = { id: string; tenant_id: string; username: string; brand: string };
+export const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+export function passwordHash(password: string) {
+  const salt = randomBytes(16).toString('hex');
+  return salt + ':' + scryptSync(password, salt, 64).toString('hex');
+}
+export function verifyPassword(password: string, hash: string) {
+  const [salt, expected] = hash.split(':');
+  return timingSafeEqual(Buffer.from(expected, 'hex'), scryptSync(password, salt, 64));
+}
+export class Auth {
+  private attempts = new Map<string, { count: number; until: number }>();
+  constructor(private db: Database, private config: Config) {}
+  async register(username: string, password: string, brand: string) {
+    const userId = randomUUID(), tenantId = randomUUID();
+    const hash = passwordHash(password);
+    try {
+      await this.db.transaction(async tx => {
+        await tx.query('INSERT INTO tenants(id,name) VALUES($1,$2)', [tenantId, brand]);
+        await tx.query('INSERT INTO users(id,tenant_id,username,password_hash) VALUES($1,$2,$3,$4)', [userId, tenantId, username.toLowerCase(), hash]);
+        await tx.query('INSERT INTO budgets(id,seconds_limit,credits_limit) VALUES($1,$2,$3)',
+          ['tenant:' + tenantId, this.config.TENANT_VIDEO_SECONDS, this.config.TENANT_VIDEO_CREDITS]);
+      });
+    } catch (e: any) {
+      if (e.code === '23505') throw new HttpException('Username already exists', 409);
+      throw e;
+    }
+    return this.login(username, password, 'registration:' + userId);
+  }
+  async login(username: string, password: string, ip: string) {
+    const now = Date.now();
+    if (this.attempts.size > 10000) for (const [key, value] of this.attempts) if (value.until < now) this.attempts.delete(key);
+    const key = ip;
+    const limit = this.attempts.get(key) ?? { count: 0, until: now + 60000 };
+    if (limit.until < now) { limit.count = 0; limit.until = now + 60000; }
+    limit.count++; this.attempts.set(key, limit);
+    if (limit.count > 10) throw new HttpException('Too many login attempts. Try again in one minute.', 429);
+    const [user] = await this.db.query('SELECT * FROM users WHERE username=$1', [username.toLowerCase()]);
+    const hash = user?.password_hash ?? passwordHash('dummy-password');
+    if (!verifyPassword(password, hash) || !user) throw new HttpException('Invalid username or password', 401);
+    const token = randomBytes(32).toString('hex');
+    await this.db.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)', [digest(token), user.id, new Date(now + 86400000)]);
+    return { token };
+  }
+  async resolve(token?: string): Promise<Identity> {
+    if (!token) throw new HttpException('Sign in to continue', 401);
+    const [user] = await this.db.query<Identity>(`SELECT u.id,u.tenant_id,u.username,t.name AS brand FROM sessions s
+      JOIN users u ON u.id=s.user_id JOIN tenants t ON t.id=u.tenant_id WHERE s.token_hash=$1 AND s.expires_at>now()`, [digest(token)]);
+    if (!user) throw new HttpException('Session expired. Sign in again.', 401);
+    return user;
+  }
+  async logout(token: string) { await this.db.query('DELETE FROM sessions WHERE token_hash=$1', [digest(token)]); }
+}

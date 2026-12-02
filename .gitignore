@@ -1,0 +1,12 @@
+node_modules/
+**/dist/
+**/.env
+**/.env.*
+!**/.env.example
+backend/data/
+backend/media/
+backend/tools/
+backend/certs/*.crt
+backend/certs/*.pem
+evidence/
+*.tsbuildinfo

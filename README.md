@@ -1,0 +1,110 @@
+# Catalog to Reels Autopilot
+
+A local-first prototype for the Grapes take-home assignment. A brand imports a catalog, LangGraph coordinates specialized LangChain agents, and the media pipeline produces 9:16 reels for human review. The dashboard polls persisted state. It distinguishes image-to-video from motion applied to an original photo.
+
+## Current status
+
+The project is configured against Supabase and has completed one real mock.shop batch. Five playable reels were generated, including two reels containing actual image-conditioned videos. The Gemini vision critic caught a changed colour in a controlled image fixture. See [the implementation and verification notes](docs/implementation-notes.md) for what was checked, the fixes made during the run, and what remains for submission.
+
+`npm test` uses fake providers for failure and recovery scenarios. Provider-specific smoke tests and the live batch were also run. A process-kill test while an external request is in flight and the requested screen recording are still outstanding.
+
+## Quick start
+
+Requirements are Node.js 22 or newer and FFmpeg with `ffmpeg`, `ffprobe`, libx264 and libass on PATH. Run the following from the project root in PowerShell.
+
+```powershell
+npm run setup
+npm run doctor
+npm start
+```
+
+Open http://127.0.0.1:3000, register a brand, and import mock.shop. CSV upload is displayed as in development and disabled in the interface while awaiting end-to-end verification. `npm run setup` installs dependencies and builds both applications. `npm start` serves the built interface and API together. For hot reload, use `npm run dev` and open http://localhost:5173. The API listens only on the local machine.
+
+Copy `backend/.env.example` to `backend/.env` and configure your own credentials before startup. Keep it local. The doctor reports configuration status without printing credentials.
+
+On Windows, run `npm run setup:piper` and configure `PIPER_EXECUTABLE` and `PIPER_MODEL_PATH` for local narration. Run `npm run seed` to create ten test accounts. Their generated credentials are written to `backend/.env` under `TEST_USER_A_*` through `TEST_USER_J_*`. Existing accounts and passwords are preserved on repeated runs. Each account has its own brand workspace.
+
+For assignment testing, every signed-in user can enable **Enable admin editing for testing** on **Budget & quota** to change the shared video cap and their own brand cap. Changes preserve consumed usage and existing reservations. Shared-limit changes apply to every brand using this provider account.
+
+The CSV uses the headers `id,title,price,image_url,currency,tags,compare_at_price,created_at,description`. Required columns are title, price and image_url. Currency defaults to USD, and multiple tags are separated by `|`. Each product image must be a public HTTPS URL. At least five distinct products are needed for a batch.
+
+## Provider configuration
+
+1. `GEMINI_API_KEY` and `GEMINI_MODEL` enable the four agent roles. Check model access and account limits first.
+2. `GROQ_API_KEY` and `GROQ_WHISPER_MODEL` enable word timestamps. For narration set `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`, or select `TTS_PROVIDER=piper` and configure `PIPER_EXECUTABLE` and `PIPER_MODEL_PATH`.
+3. `Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom` is configured with `/generate_video`, a numeric frame-rate choice of 16, 3.5 seconds and four steps. Two real image-conditioned clips were generated on ZeroGPU and accepted by the vision critic. Availability and quota can change. The Space's “Safe Mode” controls GPU allocation, and is disabled for this run.
+4. `amisima/Wan_2.2_I2V_Studio` also supports image-to-video. An earlier note incorrectly called it text-only. It was not used for this batch.
+5. The special strings `$image`, `$prompt` and `$seed` are substituted in the named-argument object `HF_INPUT_TEMPLATE`. `HF_OUTPUT_PATH=[0]` selects the generated video from the first return value. Verify these fields again if you change Spaces. `I2V_MAX_SECONDS` and the per-call credit count are application-side upper bounds. They do not reserve or report Hugging Face GPU seconds.
+6. `HF_SCHEMA_VERIFIED=true` records that the selected Space's published endpoint, inputs, outputs and duration limits were inspected. A real image-to-video smoke test is still outstanding. `FREE_TIER_CONFIRMED=true` is an explicit operator acknowledgment that you checked the selected accounts' free allowances. It enables cloud calls. It does not check provider account tier, prevent provider billing, or make usage free. Keep it `false` to pause all cloud-agent and media calls. Set it to `true` only when ready to run and monitor a live batch.
+
+The dashboard shows configured video-second and per-call credit caps, plus Hugging Face's provider-reported GPU seconds and runs when available. Gemini and Groq remaining quotas are marked unavailable. GPU runtime seconds, generated-video seconds and app credits are distinct units. `FREE_TIER_CONFIRMED=false` blocks the cloud calls needed to run a reel. `true` enables them and was used for the live test. This switch cannot change a provider account plan or prevent billing. Unknown provider costs remain unreported in the audit log instead of being recorded as zero. Existing budget rows preserve usage on restart, so editing `.env` does not reset them.
+
+## Supabase database setup
+
+The app now requires cloud PostgreSQL for normal development and production startup. It no longer silently falls back to an embedded database. `DATABASE_URL` in your local `.env` is the Supabase session-pooler URI. The app creates a private `grapes` database schema on first connection and runs its idempotent schema initialization. You do not need to create tables in the Supabase SQL Editor or set up Supabase Auth. The app uses its own login records, and only the backend database connection can access them. The schema initialization revokes access to its tables from the Supabase `anon` and `authenticated` roles.
+
+Node refused the pooler's certificate chain on this computer until a trusted database CA is configured. Keep TLS certificate verification enabled. In the Supabase dashboard:
+
+1. Open the Grapes project, then **Database → Settings → SSL Configuration**.
+2. Download the database certificate (`prod-ca-2021.crt`). This downloads the public certificate, not a password or API key.
+3. Save it as `E:\grapes\catalog-to-reels\backend\certs\prod-ca-2021.crt`, which is already ignored by Git.
+4. Keep `DATABASE_SSL_CA_FILE=./certs/prod-ca-2021.crt` in `backend/.env`. Paths are resolved from the backend workspace.
+5. From `E:\grapes\catalog-to-reels`, run `npm run doctor`. It checks the Supabase TLS connection using the certificate, verifies database identity, and reports whether the private application schema exists. It does not print the connection URI or change the database.
+6. Run `npm start`. On its first successful DB connection, the backend creates the private `grapes` schema and required tables. The doctor can then confirm that schema is initialized.
+
+No SQL editor action is required. Do not turn off certificate validation if the check fails. If the CA file is present but the connection still fails, give me the non-secret error code from `npm run doctor`. The Supabase CLI is available with `npx supabase`, but it is not authenticated in this workspace. CLI account management needs a Supabase personal access token. Create one in your Supabase account settings, then run `npx supabase login` locally and enter the token at its prompt. Do not paste that token here. CLI authentication is optional for this backend's PostgreSQL connection.
+
+Supabase PostgreSQL stores app metadata, and a private Supabase Storage bucket stores product photos, generated clips, composed shots and finished reels. Set `SUPABASE_URL` and the server-only `SUPABASE_SECRET_KEY` in `backend/.env`. `SUPABASE_PUBLISHABLE_KEY` is intended for public clients and is not used for private backend storage access. The backend creates/verifies the private bucket named by `SUPABASE_STORAGE_BUCKET` (default `grapes-media`) and migrates available existing asset records at startup. Authenticated app routes stream cloud files after checking the signed-in tenant. FFmpeg uses `%TEMP%/grapes-media` as a working cache. `MEDIA_DIR` is only used for local fallback when Supabase Storage is not configured.
+
+## Worker and media settings
+
+`const worker = new Worker(db, config, graph)` creates a background queue consumer inside the NestJS backend process. It is not a separate machine or Node.js worker thread. When `WORKER_ENABLED=true`, it polls PostgreSQL for queued work, claims jobs transactionally, runs the LangGraph workflow and writes the result back to the database. The lock lease lets another process resume a job after a backend crash. Finished shot files are reused during graph replay. `WORKER_CONCURRENCY` controls how many product jobs this backend runs at once. The database still gates video calls independently. Set `WORKER_ENABLED=false` to leave the API up while pausing queue processing.
+
+Shot progress and timestamped events are saved in PostgreSQL. The app surfaces planning, budget, Hugging Face generation, download, identity review, voice, captions, composition and finalization stages while work runs. A product reviewer can inspect original generated clips and finished shots, see the critic result, and start a fresh Hugging Face hero version with a direct movement instruction. A saved Hugging Face result URL lets the app retry a download without submitting another generation.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  UI[React dashboard] --> API[NestJS API and session authentication]
+  API --> DB[(PostgreSQL jobs, assets, budgets, call logs)]
+  API --> Catalog[mock.shop or CSV importer]
+  DB --> Worker[Durable worker claims jobs]
+  Worker --> Graph[LangGraph workflow]
+  Graph --> Planner[LangChain Planner]
+  Graph --> Director[LangChain Director]
+  Graph --> Budget[LangChain Budget agent]
+  Budget --> Gate[Transactional shared budget gate]
+  Gate --> Video[Hugging Face image-to-video]
+  Video --> Critic[LangChain vision Critic]
+  Critic --> Media[FFmpeg, voice and word captions]
+  Graph --> Media
+  Media --> DB
+  DB --> Review[Review queue and shot redo]
+```
+
+The batch graph runs the Planner. Each selected product gets a reel graph with Director, Budget, media/critic and assembly nodes. Gemini outputs are parsed and validated before use. The backend enforces product ownership, selection count, shot roles and duration, and budget limits. Product jobs can run concurrently while reservations are serialized in the database. A reviewer comment produces a new version of only the chosen shot, then the reel is assembled again from the current three shot assets.
+
+Job rows, completed shot assets and AI call outcomes are stored in PostgreSQL. Replaying the graph after a worker lease expires reuses those outputs. This prototype does not use a LangGraph checkpointer to resume in the middle of a node. A provider submission with an unknown outcome is held for human reconciliation, since the configured Gradio integration does not guarantee a recoverable provider job ID. It will not automatically resubmit that uncertain request. Completed real provider calls are reused from the call ledger.
+
+The generated music bed is a simple synthesized tone generated by FFmpeg. It is original local audio and can be replaced with an appropriately licensed track in a later iteration. Review the output for musical quality before submitting.
+
+## Verification
+
+```powershell
+npm test
+npm audit --omit=dev
+```
+
+The automated checks exercise session-derived brand isolation, duplicate batch submission, concurrent budget reservations, bounded 429 retries, ambiguous provider results, graph replay with an interrupted shot, media-directory relocation, and local FFmpeg video/caption composition. Automated tests use an in-memory test database. The doctor checks the actual Supabase connection. The media composition test uses a synthetic image, voice signal and fixed word timings.
+
+For real acceptance, configure providers, import a catalog, and run a batch. Inspect every source image and generated shot, review the persisted provider logs and reservations, play and download all five reels, and verify at least two separate reels contain an accepted real image-to-video shot. Create a known changed-product example and confirm the actual vision critic flags it. Exercise a shot redo and verify the other two asset IDs stay unchanged. Capture the requested screen recording and test output. Do not describe a fallback motion shot as generated video.
+
+## Boundaries and next steps
+
+- The app is a local demo, not a hardened multi-user deployment. Production needs a shared persistent login rate limiter, secure secret management, object storage, and more extensive authorization and security testing.
+- Hugging Face Spaces differ in input/output schema and can sleep, change, or become unavailable. The dashboard periodically reads ZeroGPU account quota, while GPU-time quotas themselves are not reserved by the app.
+- Submitted or timed-out Gradio calls cannot currently be reconciled by job ID through the adapter. Unknown outcomes hold capacity and need manual investigation. The app does not yet provide a reconciliation screen.
+- A second batch from the exact same imported catalog is intentionally deduplicated in this prototype. Importing changed catalog content creates a new catalog.
+- Retry and visual critic tests use simulated failures. Real model accuracy is probabilistic and requires human inspection. The system does not certify that a passing clip has preserved every product detail.
+- The simple product choices and visual treatment should be improved after real-provider testing. Track actual free-tier provider balances and timestamps where the chosen APIs expose them.

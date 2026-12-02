@@ -1,0 +1,260 @@
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdir, readFile, writeFile, rename, stat } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { randomUUID, createHash } from 'node:crypto';
+import sharp from 'sharp';
+import { Client, handle_file } from '@gradio/client';
+import { download } from './network.js';
+import { checked, AmbiguousCall, DownloadPending, delay, type Calls } from './calls.js';
+import { reportProgress } from './progress.js';
+import { Storage } from './storage.js';
+import type { Config } from './config.js';
+import type { Database } from './database.js';
+import type { Budget } from './budget.js';
+import type { Agents } from './agents.js';
+
+const run = promisify(execFile);
+const quote = (p: string) => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+const stamp = (s: number) => { const cs = Math.max(0,Math.round(s*100)); return `${Math.floor(cs/360000)}:${String(Math.floor(cs/6000)%60).padStart(2,'0')}:${String(Math.floor(cs/100)%60).padStart(2,'0')}.${String(cs%100).padStart(2,'0')}`; };
+export class Media {
+  readonly storage: Storage;
+  constructor(private c: Config, private db: Database, private calls: Calls, private budget: Budget, private agents: Agents) { this.storage=new Storage(c); }
+  async folder(tenant: string, reel: string) { const dir = path.join(this.storage.enabled ? path.join(os.tmpdir(),'grapes-media') : this.c.MEDIA_DIR, tenant, reel); await mkdir(dir,{recursive:true}); return dir; }
+  resolveAssetPath(storedPath: string) {
+    if (path.isAbsolute(storedPath)) return path.resolve(storedPath);
+    const root = path.resolve(this.c.MEDIA_DIR);
+    const resolved = path.resolve(root, storedPath);
+    if (resolved !== root && !resolved.startsWith(root + path.sep)) throw new Error('Invalid stored media path');
+    return resolved;
+  }
+  async materialize(storedPath: string) {
+    if (!storedPath.startsWith('supabase://')) return this.resolveAssetPath(storedPath);
+    if (!this.storage.enabled) throw new Error('Supabase Storage is not configured');
+    const key=storedPath.slice('supabase://'.length);
+    if (!/^[a-zA-Z0-9_./-]+$/.test(key) || key.split('/').includes('..')) throw new Error('Invalid stored media key');
+    const file=path.join(os.tmpdir(),'grapes-media',...key.split('/'));
+    if (!(await stat(file).catch(()=>null))?.size) {
+      const bytes=await this.storage.download(key);
+      await mkdir(path.dirname(file),{recursive:true});
+      const temporary=file+'.'+randomUUID()+'.part';
+      await writeFile(temporary,bytes);
+      await rename(temporary,file);
+    }
+    return file;
+  }
+  async asset(tenant: string, reel: string, shot: string | null, kind: string, file: string, metadata: object = {}) {
+    const bytes = await readFile(file); const id = randomUUID();
+    const key=`${tenant}/${reel}/${id}${path.extname(file)}`;
+    if (this.storage.enabled) await this.storage.upload(key,bytes,kind==='source'?'image/jpeg':'video/mp4');
+    const stored=this.storage.enabled?'supabase://'+key:path.relative(this.c.MEDIA_DIR,file).split(path.sep).join('/');
+    await this.db.query('INSERT INTO assets(id,tenant_id,reel_id,shot_id,kind,path,checksum,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+      [id,tenant,reel,shot,kind,stored,createHash('sha256').update(bytes).digest('hex'),JSON.stringify(metadata)]);
+    return id;
+  }
+  async migrateExistingAssets() {
+    if (!this.storage.enabled) return;
+    await this.storage.ensureBucket();
+    const assets=await this.db.query("SELECT id,tenant_id,reel_id,shot_id,kind,path FROM assets WHERE path NOT LIKE 'supabase://%'");
+    for (const asset of assets) {
+      try {
+        const file=this.resolveAssetPath(asset.path),bytes=await readFile(file);
+        const key=`${asset.tenant_id}/${asset.reel_id}/${asset.id}${path.extname(file)}`;
+        await this.storage.upload(key,bytes,asset.kind==='source'?'image/jpeg':'video/mp4');
+        await this.db.query('UPDATE assets SET path=$1 WHERE id=$2 AND path=$3',['supabase://'+key,asset.id,asset.path]);
+      } catch(error) { console.warn(`Storage migration skipped an unavailable asset (${asset.id}): ${(error as Error).message}`); }
+    }
+    const calls=await this.db.query("SELECT id,tenant_id,call_key,response FROM ai_calls WHERE operation='image_to_video' AND status='succeeded' AND response->>'path' IS NOT NULL AND response->>'path' NOT LIKE 'supabase://%'");
+    for (const call of calls) {
+      try {
+        const shot=call.call_key.split(':')[1];
+        const [stored]=await this.db.query(`SELECT g.path,src.path AS source_path FROM assets g
+          JOIN assets src ON src.tenant_id=g.tenant_id AND src.reel_id=g.reel_id AND src.kind='source'
+          WHERE g.tenant_id=$1 AND g.shot_id=$2 AND g.kind='generated' ORDER BY g.created_at DESC LIMIT 1`,[call.tenant_id,shot]);
+        if(stored) {
+          await this.db.query(`UPDATE ai_calls SET response=jsonb_set(jsonb_set(response,'{path}',$1,true),'{source_image}',$2,true) WHERE id=$3`,[JSON.stringify(stored.path),JSON.stringify(stored.source_path),call.id]);
+          continue;
+        }
+        const file=String(call.response.path),bytes=await readFile(file);
+        const key=`${call.tenant_id}/${path.basename(path.dirname(file))}/${shot}-generated.mp4`;
+        await this.storage.upload(key,bytes,'video/mp4');
+        const response={...call.response,path:'supabase://'+key};
+        await this.db.query('UPDATE ai_calls SET response=$1 WHERE id=$2',[JSON.stringify(response),call.id]);
+      } catch(error) { console.warn(`Storage migration skipped an unavailable generated clip (${call.id}): ${(error as Error).message}`); }
+    }
+    await this.db.query(`UPDATE ai_calls c SET response=jsonb_set(c.response,'{source_image}',to_jsonb(src.path),true)
+      FROM shots s JOIN assets src ON src.tenant_id=s.tenant_id AND src.reel_id=s.reel_id AND src.kind='source'
+      WHERE c.tenant_id=s.tenant_id AND c.call_key LIKE c.tenant_id || ':' || s.id || ':i2v:%'
+      AND c.operation='image_to_video' AND c.response->>'source_image' IS NOT NULL
+      AND c.response->>'source_image' NOT LIKE 'supabase://%'`);
+  }
+  async source(tenant: string, reel: string, product: any) {
+    const [old] = await this.db.query("SELECT * FROM assets WHERE tenant_id=$1 AND reel_id=$2 AND kind='source' ORDER BY created_at DESC LIMIT 1",[tenant,reel]);
+    if (old) return this.materialize(old.path);
+    const bytes = await download(product.image_url, 15 * 1024 * 1024);
+    const file = path.join(await this.folder(tenant,reel),'source.jpg');
+    await sharp(bytes,{limitInputPixels: 40000000}).rotate().flatten({background:'#fff'}).jpeg().toFile(file);
+    await this.asset(tenant,reel,null,'source',file,{ source_url: product.image_url });
+    return file;
+  }
+  async cheap(source: string, output: string, duration: number) {
+    const { RENDER_WIDTH:w, RENDER_HEIGHT:h } = this.c;
+    await run(this.c.FFMPEG_PATH,['-y','-loop','1','-i',source,'-vf',`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,zoompan=z='min(zoom+0.00015,1.035)':d=${duration*25}:s=${w}x${h}:fps=25,format=yuv420p`,'-t',String(duration),'-an','-c:v','libx264','-preset','veryfast',output],{ timeout: 240000, maxBuffer: 1024*1024 });
+  }
+  async genuine(tenant: string, reel: string, shot: any, source: string, retry: number) {
+    const reservation = `${shot.id}:i2v:${retry}`;
+    await reportProgress(this.db,tenant,shot.id,'budget','Checking available video budget and provider capacity.');
+    let reserved = await this.budget.reserve(tenant,reservation);
+    const until = Date.now() + 120000;
+    while (!reserved && Date.now() < until) {
+      const limits = await this.budget.snapshot(tenant);
+      if (limits.some(b => b.remaining_seconds < this.c.I2V_MAX_SECONDS || b.remaining_credits < this.c.I2V_CREDITS_PER_CALL)) {
+        // Other in-flight work can consume the remaining budget, or it can be safely released.
+        if (limits.some(b => Number(b.seconds_reserved) === 0)) break;
+      }
+      await delay(1500);
+      reserved = await this.budget.reserve(tenant,reservation);
+    }
+    if (!reserved) throw new Error('Video budget unavailable or provider concurrency wait expired. Using cheap motion.');
+    const output = path.join(await this.folder(tenant,reel),`${shot.id}-i2v-${retry}.mp4`);
+    try {
+      const result = await this.calls.run({ tenant, key: reservation, provider: 'huggingface', model: this.c.HF_SPACE_ID,
+        operation:'image_to_video', inputUnits:{video_seconds_upper_bound:this.c.I2V_MAX_SECONDS,credits_upper_bound:this.c.I2V_CREDITS_PER_CALL} }, async () => {
+        await reportProgress(this.db,tenant,shot.id,'generation','Connecting to Hugging Face and uploading the original product photo.');
+        const client = await Client.connect(this.c.HF_SPACE_ID, { token: this.c.HF_TOKEN ? this.c.HF_TOKEN as `hf_${string}` : undefined });
+        const bytes = await readFile(source);
+        const image = handle_file(new Blob([bytes], {type:'image/jpeg'}));
+        const direction=shot.decision?.fresh_generation&&shot.comment?` User direction: ${shot.comment}.`:'';
+        const motion=shot.decision?.fresh_generation
+          ? `Fixed camera and fixed product size. The hoodie itself rotates as one rigid garment around its vertical axis: start facing forward, slowly turn about 20 degrees toward the viewer's left, pause, then return to the original straight-on view before the clip ends. Keep the whole hoodie in frame. No zoom, pan, dolly, crop, cuts or camera orbit. Preserve the exact visible garment design and do not invent logos or unseen features.`
+          : `One continuous smooth camera arc with clear foreground/background parallax and a moving softbox reflection across the visible surface. Animate the lighting and depth while keeping the product's exact silhouette, proportions, colours, logos and lettering unchanged. Keep the entire product visible. Show only surfaces visible in the photograph. No cuts, no new parts, no morphing, no simple digital zoom.`;
+        const substitute = (v: any): any => v === '$image' ? image : v === '$prompt' ? `${shot.plan.visual}.${direction} Premium product commercial using the supplied photograph as the identity reference. ${motion}` : v === '$seed' ? Math.floor(Math.random()*2147483647) : Array.isArray(v) ? v.map(substitute) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k,x]) => [k,substitute(x)])) : v;
+        const data = substitute(JSON.parse(this.c.HF_INPUT_TEMPLATE));
+        const started=Date.now();
+        const progressTimer=setInterval(()=>{void reportProgress(this.db,tenant,shot.id,'generation',`Hugging Face is generating product motion · ${Math.floor((Date.now()-started)/1000)} seconds elapsed.`).catch(()=>{});},10000);
+        let timeoutTimer:NodeJS.Timeout|undefined;
+        const response=await Promise.race([
+          client.predict(this.c.HF_GRADIO_API_NAME as `/${string}`,data).then((result:any)=>result.data),
+          new Promise<never>((_,reject)=>{timeoutTimer=setTimeout(()=>reject(new Error('Image-to-video provider timed out after submission')),this.c.PROVIDER_TIMEOUT_MS);}),
+        ]).finally(()=>{clearInterval(progressTimer);if(timeoutTimer)clearTimeout(timeoutTimer);});
+        let video: any = response;
+        for (const part of JSON.parse(this.c.HF_OUTPUT_PATH)) video = video?.[part];
+        const url = typeof video === 'string' ? video : video?.url;
+        if (!url) throw new Error('Space output did not contain a video URL');
+        const parsed = new URL(url);
+        if (parsed.origin !== new URL(this.c.HF_SPACE_URL).origin && !parsed.hostname.endsWith('.hf.space') && !parsed.hostname.endsWith('.huggingface.co')) throw new Error('Untrusted provider video URL');
+        return { value: { url, path: output, provider: this.c.HF_SPACE_ID, source_image: source }, outputUnits: { video_seconds_upper_bound:this.c.I2V_MAX_SECONDS } };
+      });
+      await this.budget.settle(reservation);
+      if (result.path.startsWith('supabase://')) return this.materialize(result.path);
+      if (!(await stat(result.path).catch(()=>null))?.size) {
+        if (!('url' in result) || typeof result.url !== 'string') throw new DownloadPending('The generated clip has no saved download URL. A new generation is required.');
+        await this.downloadGenerated(tenant,shot.id,result.url,result.path);
+      }
+      if (this.storage.enabled) {
+        const [saved]=await this.db.query("SELECT id FROM assets WHERE tenant_id=$1 AND shot_id=$2 AND kind='generated' LIMIT 1",[tenant,shot.id]);
+        if (!saved) await this.asset(tenant,reel,shot.id,'generated',result.path);
+        await this.db.query(`UPDATE ai_calls c SET response=jsonb_set(jsonb_set(c.response,'{path}',to_jsonb(a.path),true),'{source_image}',to_jsonb(src.path),true)
+          FROM assets a JOIN assets src ON src.tenant_id=a.tenant_id AND src.reel_id=a.reel_id AND src.kind='source'
+          WHERE a.tenant_id=$1 AND a.shot_id=$2 AND a.kind='generated'
+          AND c.tenant_id=$1 AND c.operation='image_to_video' AND c.response IS NOT NULL
+          AND c.call_key LIKE $1 || ':' || $2 || ':i2v:%'`,[tenant,shot.id]);
+      }
+      return result.path;
+    } catch (error) {
+      // Gradio submission can succeed before an error or disconnect. Hold or consume the reservation conservatively.
+      if (!(error instanceof AmbiguousCall)) await this.budget.settle(reservation);
+      throw error;
+    }
+  }
+  async downloadGenerated(tenant: string, shot: string, url: string, output: string) {
+    for (let attempt=1;attempt<=3;attempt++) {
+      await reportProgress(this.db,tenant,shot,'download',`Downloading the generated video · attempt ${attempt} of 3. The saved generation will be reused if the transfer fails.`);
+      try {
+        const bytes=await download(url,100*1024*1024,0,attempt-1,240000);
+        if (!bytes.length) throw new Error('Provider returned an empty video');
+        await writeFile(output+'.part',bytes);
+        await rename(output+'.part',output);
+        return;
+      } catch {
+        if (attempt<3) await delay(1500*attempt);
+      }
+    }
+    throw new DownloadPending('Video generation finished, but its download failed after three attempts. Retry resumes the saved download.');
+  }
+  async critic(tenant: string, reel: string, shot: any, product: any, source: string, video: string, attempt: number) {
+    const dir = await this.folder(tenant,reel);
+    const frames: Buffer[] = [await readFile(source)];
+    const probe=await run(this.c.FFPROBE_PATH,['-v','error','-show_entries','format=duration','-of','json',video],{timeout:30000});
+    const duration=Number(JSON.parse(probe.stdout).format.duration);
+    if (!Number.isFinite(duration)||duration<=0) throw new Error('Provider returned an invalid video duration');
+    for (let i=0;i<3;i++) {
+      const file = path.join(dir,`${shot.id}-frame-${attempt}-${i}.jpg`);
+      await run(this.c.FFMPEG_PATH,['-y','-ss',String(duration*(i+1)/4),'-i',video,'-frames:v','1','-vf','scale=640:-2',file],{timeout:60000,maxBuffer:1024*1024});
+      frames.push(await readFile(file));
+    }
+    return this.agents.critic(tenant,`${shot.id}:critic:${attempt}`,{title:product.title},frames);
+  }
+  async voice(tenant: string, reel: string, shot: any) {
+    await reportProgress(this.db,tenant,shot.id,'voice','Creating the voice-over for this shot.');
+    const dir = await this.folder(tenant,reel); const audio = path.join(dir,`${shot.id}-voice.wav`);
+    const transcript = path.join(dir,`${shot.id}-words.json`);
+    if (this.c.TTS_PROVIDER === 'piper') {
+      await new Promise<void>((resolve,reject) => {
+        const process = spawn(this.c.PIPER_EXECUTABLE,['--model',this.c.PIPER_MODEL_PATH,'--output_file',audio],{stdio:['pipe','ignore','pipe']});
+        let stderr = ''; process.stderr.on('data',data => { stderr += String(data).slice(0,4096); });
+        const timer = setTimeout(() => process.kill(),60000);
+        process.on('error',error => { clearTimeout(timer); reject(error); });
+        process.on('close',code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('Piper failed: '+stderr)); });
+        process.stdin.end(shot.plan.voiceOver);
+      });
+    } else {
+      const encoded = await this.calls.run({tenant,key:`${shot.id}:tts`,provider:'elevenlabs',model:this.c.ELEVENLABS_MODEL_ID,operation:'text_to_speech',inputUnits:{characters:shot.plan.voiceOver.length}},async()=>{
+        const r = await checked(await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.c.ELEVENLABS_VOICE_ID)}`,{method:'POST',headers:{'xi-api-key':this.c.ELEVENLABS_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({text:shot.plan.voiceOver,model_id:this.c.ELEVENLABS_MODEL_ID}),signal:AbortSignal.timeout(60000)}));
+        return {value:Buffer.from(await r.arrayBuffer()).toString('base64')};
+      });
+      const mp3 = path.join(dir,`${shot.id}-voice.mp3`); await writeFile(mp3,Buffer.from(encoded,'base64'));
+      await run(this.c.FFMPEG_PATH,['-y','-i',mp3,'-ac','1','-ar','44100',audio],{timeout:60000,maxBuffer:1024*1024});
+    }
+    await reportProgress(this.db,tenant,shot.id,'captions','Aligning spoken words with captions using Groq.');
+    const words = await this.calls.run({tenant,key:`${shot.id}:whisper`,provider:'groq',model:this.c.GROQ_WHISPER_MODEL,operation:'transcription',inputUnits:{audio_bytes:(await readFile(audio)).length}},async()=>{
+      const form = new FormData(); form.append('file',new Blob([await readFile(audio)],{type:'audio/wav'}),'voice.wav');
+      form.append('model',this.c.GROQ_WHISPER_MODEL); form.append('response_format','verbose_json'); form.append('timestamp_granularities[]','word');
+      const r = await checked(await fetch('https://api.groq.com/openai/v1/audio/transcriptions',{method:'POST',headers:{Authorization:`Bearer ${this.c.GROQ_API_KEY}`},body:form,signal:AbortSignal.timeout(60000)}));
+      const data: any = await r.json(); if (!Array.isArray(data.words) || !data.words.length) throw new Error('Transcription returned no word timings');
+      return {value:data.words,outputUnits:{audio_seconds:data.duration ?? null}};
+    });
+    await writeFile(transcript,JSON.stringify(words)); return {audio,words};
+  }
+  async composeShot(tenant: string, reel: string, shot: any, visual: string) {
+    const dir = await this.folder(tenant,reel); const output = path.join(dir,`${shot.id}-composed.mp4`);
+    const { audio, words } = await this.voice(tenant,reel,shot);
+    const probe=await run(this.c.FFPROBE_PATH,['-v','error','-show_entries','format=duration','-of','json',audio],{timeout:30000});
+    const speechDuration=Number(JSON.parse(probe.stdout).format.duration);
+    const rate=Math.max(1,speechDuration/(shot.plan.durationSeconds-0.15));
+    if (rate>2) throw new Error('Voice-over is too long for its shot. Request a shorter line.');
+    const subtitle = path.join(dir,`${shot.id}.ass`);
+    const clean = (x: string) => x.replace(/[{}\\\r\n]/g,' ').slice(0,120);
+    const lines = [`[Script Info]`,`ScriptType: v4.00+`,`PlayResX: ${this.c.RENDER_WIDTH}`,`PlayResY: ${this.c.RENDER_HEIGHT}`,
+      `[V4+ Styles]`,`Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding`,
+      `Style: Caption,${this.c.CAPTION_FONT},48,&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,40,40,180,1`,
+      `Style: Heading,${this.c.CAPTION_FONT},38,&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,8,45,45,95,1`,
+      `[Events]`,`Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`,
+      `Dialogue: 0,${stamp(0)},${stamp(shot.plan.durationSeconds)},Heading,,0,0,0,,${clean(shot.plan.onScreenText)}`,
+      ...words.map((w:any) => `Dialogue: 0,${stamp(Number(w.start)/rate)},${stamp(Number(w.end)/rate)},Caption,,0,0,0,,${clean(w.word)}`)];
+    await writeFile(subtitle,lines.join('\n'),'utf8');
+    const {RENDER_WIDTH:w,RENDER_HEIGHT:h}=this.c;
+    await reportProgress(this.db,tenant,shot.id,'composition','Rendering the shot with narration, captions and the music bed.');
+    await run(this.c.FFMPEG_PATH,['-y','-stream_loop','-1','-i',visual,'-i',audio,'-f','lavfi','-i',`sine=frequency=220:sample_rate=44100:duration=${shot.plan.durationSeconds}`,
+      '-filter_complex',`[0:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=25,subtitles=filename='${quote(subtitle)}',format=yuv420p[v];[2:a]volume=0.015,afade=t=in:d=0.4,afade=t=out:st=${Math.max(0,shot.plan.durationSeconds-0.5)}:d=0.5[m];[1:a]atempo=${rate.toFixed(5)},apad,volume=1.0[a];[a][m]amix=inputs=2:duration=first:normalize=0[mix]`,
+      '-map','[v]','-map','[mix]','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast','-c:a','aac','-ar','44100','-ac','2',output],{timeout:300000,maxBuffer:1024*1024});
+    return output;
+  }
+  async assemble(tenant: string, reel: string, shots: string[]) {
+    const dir = await this.folder(tenant,reel); const list = path.join(dir,`concat-${randomUUID()}.txt`); const output = path.join(dir,`reel-${randomUUID()}.mp4`);
+    await writeFile(list,shots.map(file => `file '${file.replace(/\\/g,'/').replace(/'/g,"'\\''")}'`).join('\n'));
+    await run(this.c.FFMPEG_PATH,['-y','-f','concat','-safe','0','-i',list,'-c','copy','-movflags','+faststart',output],{timeout:120000,maxBuffer:1024*1024});
+    return output;
+  }
+}

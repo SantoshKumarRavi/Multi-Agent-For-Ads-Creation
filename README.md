@@ -100,6 +100,25 @@ The automated checks exercise session-derived brand isolation, duplicate batch s
 
 For real acceptance, configure providers, import a catalog, and run a batch. Inspect every source image and generated shot, review the persisted provider logs and reservations, play and download all five reels, and verify at least two separate reels contain an accepted real image-to-video shot. Create a known changed-product example and confirm the actual vision critic flags it. Exercise a shot redo and verify the other two asset IDs stay unchanged. Capture the requested screen recording and test output. Do not describe a fallback motion shot as generated video.
 
+## What to do next
+
+### Features to work on
+
+- Add music support beyond the current synthesized audio bed.
+- Complete end-to-end testing of CSV import and enable CSV upload in the interface.
+- Allow another set of ads to be generated from the same catalog, including repeated products, with an explicit new-batch action.
+- Add transitions between shots.
+- Support more image-to-video models and providers. The current integration uses Hugging Face because of cost constraints.
+- Add Redis.
+- Add UI loading indicators for ongoing actions.
+
+### Known status and error-reporting issues
+
+- Dashboard status updates are unstable. Work can be retrying while the dashboard continues to show “Needs human review”. Synchronize job, reel and shot status with the active operation.
+- Stop automatic retries once work enters a needs-human-attention state. Further attempts should require an explicit user action.
+- Attach errors to the shot and version that failed. An uncertain hero generation can currently appear alongside an error on a hook whose video has already been created. Completed shots should retain their completed status.
+- Make uncertain image-to-video errors actionable in the UI and logs. Record the failing stage, the provider or application component that raised the error, the underlying error message, and whether generation was submitted, returned a result, or failed during download. Include the related job, shot, version and provider-call identifiers so the failure can be traced.
+
 ## Boundaries and next steps
 
 - The app is a local demo, not a hardened multi-user deployment. Production needs a shared persistent login rate limiter, secure secret management, object storage, and more extensive authorization and security testing.

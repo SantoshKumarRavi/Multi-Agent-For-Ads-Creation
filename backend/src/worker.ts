@@ -3,6 +3,7 @@ import type { Database } from './database.js';
 import type { Config } from './config.js';
 import type { Workflow } from './workflow.js';
 import { reportProgress } from './progress.js';
+import { ProviderBusy } from './calls.js';
 
 export class Worker {
   private running = false;
@@ -17,7 +18,7 @@ export class Worker {
     this.active++;
     try {
       const [job] = await this.db.transaction(async tx => {
-        const [j] = await tx.query(`SELECT j.* FROM jobs j WHERE (j.status='queued' OR (j.status='running' AND j.locked_until<now()))
+        const [j] = await tx.query(`SELECT j.* FROM jobs j WHERE ((j.status='queued' AND j.available_at<=now()) OR (j.status='running' AND j.locked_until<now()))
           AND (j.reel_id IS NULL OR NOT EXISTS (SELECT 1 FROM jobs active WHERE active.reel_id=j.reel_id AND active.id<>j.id AND active.status='running' AND active.locked_until>=now()))
           ORDER BY j.created_at FOR UPDATE SKIP LOCKED LIMIT 1`);
         if (!j) return [];
@@ -32,7 +33,18 @@ export class Worker {
         await this.db.query("UPDATE jobs SET status='complete',locked_by=NULL,locked_until=NULL,error=NULL WHERE id=$1 AND locked_by=$2",[job.id,this.id]);
       } catch (e) {
         const message = (e as Error).message.slice(0,500);
-        if (job.shot_id) await reportProgress(this.db,job.tenant_id,job.shot_id,'attention',message,'needs_person');
+        const [unfinished]=await this.db.query(`SELECT id FROM (
+          SELECT DISTINCT ON(ordinal) id,ordinal,status FROM shots WHERE tenant_id=$1 AND reel_id=$2 ORDER BY ordinal,version DESC
+          ) latest WHERE status<>'complete' ORDER BY ordinal LIMIT 1`,[job.tenant_id,job.reel_id]);
+        if(e instanceof ProviderBusy) {
+          if(unfinished) await reportProgress(this.db,job.tenant_id,unfinished.id,'waiting_provider',message,'queued');
+          await this.db.transaction(async tx=>{
+            await tx.query("UPDATE jobs SET status='queued',available_at=now()+interval '15 seconds',locked_by=NULL,locked_until=NULL,error=NULL WHERE id=$1 AND locked_by=$2",[job.id,this.id]);
+            await tx.query("UPDATE reels SET status='waiting_provider',error=NULL WHERE id=$1 AND tenant_id=$2",[job.reel_id,job.tenant_id]);
+          });
+          return;
+        }
+        if (unfinished) await reportProgress(this.db,job.tenant_id,unfinished.id,'attention',message,'needs_person');
         await this.db.query("UPDATE jobs SET status='needs_person',locked_by=NULL,locked_until=NULL,error=$1 WHERE id=$2 AND locked_by=$3",[message,job.id,this.id]);
         if (job.reel_id) await this.db.query("UPDATE reels SET status='needs_person',error=$1 WHERE id=$2 AND tenant_id=$3",[message,job.reel_id,job.tenant_id]);
         else await this.db.query("UPDATE batches SET status='needs_person',error=$1 WHERE id=$2 AND tenant_id=$3",[message,job.batch_id,job.tenant_id]);

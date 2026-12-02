@@ -7,7 +7,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { Client, handle_file } from '@gradio/client';
 import { download } from './network.js';
-import { checked, AmbiguousCall, DownloadPending, delay, type Calls } from './calls.js';
+import { checked, AmbiguousCall, BeforeSubmissionError, DownloadPending, ProviderBusy, ProviderError, delay, type Calls } from './calls.js';
 import { reportProgress } from './progress.js';
 import { Storage } from './storage.js';
 import type { Config } from './config.js';
@@ -105,39 +105,41 @@ export class Media {
   async genuine(tenant: string, reel: string, shot: any, source: string, retry: number) {
     const reservation = `${shot.id}:i2v:${retry}`;
     await reportProgress(this.db,tenant,shot.id,'budget','Checking available video budget and provider capacity.');
-    let reserved = await this.budget.reserve(tenant,reservation);
-    const until = Date.now() + 120000;
-    while (!reserved && Date.now() < until) {
+    const reserved = await this.budget.reserve(tenant,reservation);
+    if (!reserved) {
+      const [previous]=await this.db.query('SELECT status FROM reservations WHERE id=$1 AND tenant_id=$2',[reservation,tenant]);
+      if(previous?.status==='released') throw new AmbiguousCall('This attempt was rejected and its reservation was released. Start a fresh generation to try again.');
       const limits = await this.budget.snapshot(tenant);
-      if (limits.some(b => b.remaining_seconds < this.c.I2V_MAX_SECONDS || b.remaining_credits < this.c.I2V_CREDITS_PER_CALL)) {
-        // Other in-flight work can consume the remaining budget, or it can be safely released.
-        if (limits.some(b => Number(b.seconds_reserved) === 0)) break;
-      }
-      await delay(1500);
-      reserved = await this.budget.reserve(tenant,reservation);
+      const insufficient=limits.some(b=>b.remaining_seconds<this.c.I2V_MAX_SECONDS || b.remaining_credits<this.c.I2V_CREDITS_PER_CALL);
+      if(insufficient && limits.every(b=>Number(b.seconds_reserved)===0)) throw new Error('Insufficient available application video budget. Using cheap motion.');
+      throw new ProviderBusy('Waiting for a Hugging Face generation slot. This shot stays queued and will retry automatically.');
     }
-    if (!reserved) throw new Error('Video budget unavailable or provider concurrency wait expired. Using cheap motion.');
     const output = path.join(await this.folder(tenant,reel),`${shot.id}-i2v-${retry}.mp4`);
+    const slotHeartbeat=setInterval(()=>{void this.budget.keepProviderSlot(reservation).catch(()=>{});},15000);
     try {
       const result = await this.calls.run({ tenant, key: reservation, provider: 'huggingface', model: this.c.HF_SPACE_ID,
         operation:'image_to_video', inputUnits:{video_seconds_upper_bound:this.c.I2V_MAX_SECONDS,credits_upper_bound:this.c.I2V_CREDITS_PER_CALL} }, async () => {
-        await reportProgress(this.db,tenant,shot.id,'generation','Connecting to Hugging Face and uploading the original product photo.');
-        const client = await Client.connect(this.c.HF_SPACE_ID, { token: this.c.HF_TOKEN ? this.c.HF_TOKEN as `hf_${string}` : undefined });
+        await reportProgress(this.db,tenant,shot.id,'connecting','Connecting to Hugging Face before submitting generation.');
+        let client:Client;
+        try {
+          client = await Client.connect(this.c.HF_SPACE_ID, { token: this.c.HF_TOKEN ? this.c.HF_TOKEN as `hf_${string}` : undefined });
+        } catch {
+          throw new BeforeSubmissionError('Hugging Face connection failed before generation was submitted. No generation was requested.');
+        }
         const bytes = await readFile(source);
         const image = handle_file(new Blob([bytes], {type:'image/jpeg'}));
         const direction=shot.decision?.fresh_generation&&shot.comment?` User direction: ${shot.comment}.`:'';
-        const motion=shot.decision?.fresh_generation
-          ? `Fixed camera and fixed product size. The hoodie itself rotates as one rigid garment around its vertical axis: start facing forward, slowly turn about 20 degrees toward the viewer's left, pause, then return to the original straight-on view before the clip ends. Keep the whole hoodie in frame. No zoom, pan, dolly, crop, cuts or camera orbit. Preserve the exact visible garment design and do not invent logos or unseen features.`
-          : `One continuous smooth camera arc with clear foreground/background parallax and a moving softbox reflection across the visible surface. Animate the lighting and depth while keeping the product's exact silhouette, proportions, colours, logos and lettering unchanged. Keep the entire product visible. Show only surfaces visible in the photograph. No cuts, no new parts, no morphing, no simple digital zoom.`;
-        const substitute = (v: any): any => v === '$image' ? image : v === '$prompt' ? `${shot.plan.visual}.${direction} Premium product commercial using the supplied photograph as the identity reference. ${motion}` : v === '$seed' ? Math.floor(Math.random()*2147483647) : Array.isArray(v) ? v.map(substitute) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k,x]) => [k,substitute(x)])) : v;
+        const motion=`Create a polished, visually engaging product commercial using the supplied photograph as the exact product reference. Keep the whole product visible at a consistent size throughout the shot. Do not zoom in or out, push in, pull back, crop, or simulate motion with a two-dimensional pan and zoom. Instead, create clear, smooth, physically plausible three-dimensional motion suited to this product: use a gentle camera arc at a constant distance to reveal depth and parallax, or rotate the product slightly on its vertical axis and return it toward its original orientation. Use a subtle moving studio light or reflection to reveal the existing material and shape. Keep the motion continuous and stable, with no abrupt cuts, jitter or deformation. Preserve the product's exact identity, silhouette, proportions, colour, logos, lettering and visible details. Do not invent features, markings or product claims. These motion and identity instructions take priority over any conflicting camera push, zoom or crop in the saved shot plan or user direction.`;
+        const substitute = (v: any): any => v === '$image' ? image : v === '$prompt' ? `Shot plan: ${shot.plan.visual}.${direction} ${motion}` : v === '$seed' ? Math.floor(Math.random()*2147483647) : Array.isArray(v) ? v.map(substitute) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k,x]) => [k,substitute(x)])) : v;
         const data = substitute(JSON.parse(this.c.HF_INPUT_TEMPLATE));
+        await reportProgress(this.db,tenant,shot.id,'generation','Submitting the original product photo for Hugging Face generation.');
         const started=Date.now();
         const progressTimer=setInterval(()=>{void reportProgress(this.db,tenant,shot.id,'generation',`Hugging Face is generating product motion · ${Math.floor((Date.now()-started)/1000)} seconds elapsed.`).catch(()=>{});},10000);
         let timeoutTimer:NodeJS.Timeout|undefined;
         const response=await Promise.race([
           client.predict(this.c.HF_GRADIO_API_NAME as `/${string}`,data).then((result:any)=>result.data),
           new Promise<never>((_,reject)=>{timeoutTimer=setTimeout(()=>reject(new Error('Image-to-video provider timed out after submission')),this.c.PROVIDER_TIMEOUT_MS);}),
-        ]).finally(()=>{clearInterval(progressTimer);if(timeoutTimer)clearTimeout(timeoutTimer);});
+        ]).finally(()=>{clearInterval(progressTimer);if(timeoutTimer)clearTimeout(timeoutTimer);client.close();});
         let video: any = response;
         for (const part of JSON.parse(this.c.HF_OUTPUT_PATH)) video = video?.[part];
         const url = typeof video === 'string' ? video : video?.url;
@@ -164,9 +166,9 @@ export class Media {
       return result.path;
     } catch (error) {
       // Gradio submission can succeed before an error or disconnect. Hold or consume the reservation conservatively.
-      if (!(error instanceof AmbiguousCall)) await this.budget.settle(reservation);
+      if (!(error instanceof AmbiguousCall)) await this.budget.settle(reservation,error instanceof BeforeSubmissionError || (error instanceof ProviderError && error.status===429));
       throw error;
-    }
+    } finally { clearInterval(slotHeartbeat); }
   }
   async downloadGenerated(tenant: string, shot: string, url: string, output: string) {
     for (let attempt=1;attempt<=3;attempt++) {

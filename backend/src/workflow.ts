@@ -7,7 +7,7 @@ import { readiness } from './config.js';
 import type { Agents } from './agents.js';
 import type { Budget } from './budget.js';
 import type { Media } from './media.js';
-import { AmbiguousCall, DownloadPending } from './calls.js';
+import { AmbiguousCall, DownloadPending, ProviderBusy } from './calls.js';
 import { reportProgress } from './progress.js';
 
 const State = Annotation.Root({ tenant: Annotation<string>, batch: Annotation<string>, reel: Annotation<string> });
@@ -76,7 +76,10 @@ export class Workflow {
     const source = await this.media.source(tenant,reel,p);
     await this.db.query("UPDATE reels SET status='making' WHERE id=$1 AND tenant_id=$2",[reel,tenant]);
     for (const shot of await this.currentShots(tenant,reel)) {
-      if (shot.status === 'complete' && shot.asset_id) continue;
+      if (shot.status === 'complete' && shot.asset_id) {
+        if(shot.progress?.state==='needs_person') await reportProgress(this.db,tenant,shot.id,'complete','Reusing this completed shot while the remaining reel work resumes.','complete');
+        continue;
+      }
       await reportProgress(this.db,tenant,shot.id,'planning','Preparing the shot and its product reference.');
       if (shot.version > 1 && shot.comment && !shot.decision?.fresh_generation) {
         await reportProgress(this.db,tenant,shot.id,'planning','Director is revising this shot using your comment.');
@@ -95,7 +98,7 @@ export class Workflow {
             warning = `Critic ${critic.verdict}: ${critic.explanation}`; visual = '';
           } catch (error) {
             warning = (error as Error).message; visual = '';
-            if (error instanceof AmbiguousCall || error instanceof DownloadPending) throw error;
+            if (error instanceof AmbiguousCall || error instanceof DownloadPending || error instanceof ProviderBusy) throw error;
             break;
           }
         }

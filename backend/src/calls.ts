@@ -4,6 +4,8 @@ import type { Config } from './config.js';
 
 export class AmbiguousCall extends Error {}
 export class DownloadPending extends Error {}
+export class ProviderBusy extends Error {}
+export class BeforeSubmissionError extends Error {}
 export class ProviderError extends Error {
   constructor(message: string, public status: number, public retryAfterMs = 0) { super(message); }
 }
@@ -42,19 +44,20 @@ export class Calls {
         return result.value;
       } catch (error) {
         let e = error instanceof Error ? error : new Error(String((error as any)?.message || JSON.stringify(error)));
+        if (/exceeded your free ZeroGPU quota/i.test(e.message)) e = new ProviderError('Hugging Face rejected generation because its ZeroGPU quota is exhausted. Wait for the provider quota reset.',429,61000);
         // LangChain and Gradio may surface HTTP status through their SDK error objects.
         const status = Number((error as any)?.status ?? (error as any)?.statusCode ?? (error as any)?.response?.status);
         if (!(e instanceof ProviderError) && Number.isInteger(status) && status >= 400 && status <= 599) e = new ProviderError('Provider returned HTTP ' + status, status);
         const rejected = e instanceof ProviderError && e.status === 429;
-        const canRetry = attempt < this.config.PROVIDER_MAX_ATTEMPTS && (rejected || (spec.safeRetry && e instanceof ProviderError && e.status >= 500));
-        const ambiguous = !(e instanceof ProviderError) && !spec.safeRetry;
+        const canRetry = attempt < this.config.PROVIDER_MAX_ATTEMPTS && (e instanceof BeforeSubmissionError || rejected || (spec.safeRetry && e instanceof ProviderError && e.status >= 500)) && (!(e instanceof ProviderError) || e.retryAfterMs<=60000);
+        const ambiguous = !(e instanceof ProviderError) && !(e instanceof BeforeSubmissionError) && !spec.safeRetry;
         const message=e.message.replace(/[A-Za-z0-9+/=]{160,}/g,'[binary data omitted]').slice(0,1000);
         await this.db.query('UPDATE ai_calls SET status=$1,duration_ms=$2,error=$3 WHERE id=$4',
           [ambiguous ? 'uncertain' : canRetry ? 'retryable' : 'failed', Date.now()-start,message,id]);
         if (canRetry) {
           const wait = Math.max(e instanceof ProviderError ? e.retryAfterMs : 0, 1000 * 2**(attempt-1) + Math.floor(Math.random()*250));
           // A long Retry-After leaves work visible for a person instead of holding a worker indefinitely.
-          if (wait > 60000) throw new Error('Provider asks to wait more than 60 seconds. Retry later.');
+          if (wait > 60000) throw e;
           await this.sleep(wait);
           continue;
         }

@@ -9,10 +9,11 @@ import { loadConfig } from '../src/config.js';
 import { Database } from '../src/database.js';
 import { Auth } from '../src/auth.js';
 import { Budget } from '../src/budget.js';
-import { Calls, ProviderError, AmbiguousCall } from '../src/calls.js';
+import { Calls, ProviderError, AmbiguousCall, ProviderBusy, BeforeSubmissionError } from '../src/calls.js';
 import { Catalog } from '../src/catalog.js';
 import { Media } from '../src/media.js';
 import { Workflow } from '../src/workflow.js';
+import { Worker } from '../src/worker.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -64,6 +65,83 @@ test('budget limit changes preserve usage and active reservations',async()=>{
     await budget.settle('limit-reservation');
     assert.ok((await budget.snapshot(a.tenant_id)).every(r=>r.remaining_seconds===16.5));
   } finally {await f.db.close();}
+});
+test('expired provider slots stop blocking capacity while held budget remains counted',async()=>{
+  const f=await fixture({VIDEO_PROVIDER_CONCURRENCY:'1',PROVIDER_VIDEO_SECONDS:'50',PROVIDER_VIDEO_CREDITS:'10',TENANT_VIDEO_SECONDS:'50',TENANT_VIDEO_CREDITS:'10'});
+  try {
+    const user=await f.user('slot_brand'),budget=new Budget(f.db,f.config);
+    assert.equal(await budget.reserve(user.tenant_id,'old-slot',3.5,1),true);
+    assert.equal(await budget.reserve(user.tenant_id,'next-slot',3.5,1),false);
+    assert.equal((await f.db.query("SELECT outcome FROM budget_events WHERE reservation_id='next-slot'"))[0].outcome,'waiting');
+    await f.db.query("UPDATE reservations SET provider_slot_until=now()-interval '1 second' WHERE id='old-slot'");
+    assert.equal(await budget.reserve(user.tenant_id,'next-slot',3.5,1),true);
+    assert.equal(await budget.reserve(user.tenant_id,'old-slot',3.5,1),false);
+    assert.ok((await budget.snapshot(user.tenant_id)).every(b=>Number(b.seconds_reserved)===7&&Number(b.credits_reserved)===2));
+    await budget.settle('next-slot');
+    assert.equal(await budget.reserve(user.tenant_id,'old-slot',3.5,1),true);
+    assert.equal((await f.db.query("SELECT count(*)::int AS count FROM reservations WHERE status='reserved' AND provider_slot_until>now()"))[0].count,1);
+  } finally {await f.db.close();}
+});
+test('confirmed ZeroGPU rejection releases a legacy held reservation without charging usage',async()=>{
+  const f=await fixture({VIDEO_PROVIDER_CONCURRENCY:'1'});
+  try {
+    const user=await f.user('quota_brand'),budget=new Budget(f.db,f.config),calls=new Calls(f.db,f.config);
+    assert.equal(await budget.reserve(user.tenant_id,'quota-shot:i2v:0',3.5,1),true);
+    await assert.rejects(()=>calls.run({tenant:user.tenant_id,key:'quota-shot:i2v:0',provider:'huggingface',model:'test',operation:'image_to_video'},async()=>{throw new Error('You have exceeded your free ZeroGPU quota (46s requested vs. 13s left).');}),ProviderError);
+    const [call]=await f.db.query('SELECT status FROM ai_calls');
+    assert.equal(call.status,'failed');
+    await f.db.query("UPDATE ai_calls SET status='uncertain',error='You have exceeded your free ZeroGPU quota (46s requested vs. 13s left).'");
+    assert.equal(await budget.reconcileRejectedReservations(),1);
+    assert.equal(await budget.reconcileRejectedReservations(),0);
+    assert.ok((await budget.snapshot(user.tenant_id)).every(b=>Number(b.seconds_reserved)===0&&Number(b.seconds_used)===0));
+    assert.equal(await budget.reserve(user.tenant_id,'quota-next',3.5,1),true);
+  } finally {await f.db.close();}
+});
+test('worker requeues capacity waits and preserves the unfinished shot',async()=>{
+  const f=await fixture({WORKER_ENABLED:'true'});
+  let worker:Worker|undefined;
+  try {
+    const user=await f.user('waiting_brand'),catalog=new Catalog(f.db);
+    const imported=await catalog.csv(user.tenant_id,'id,title,price,image_url,currency\n1,Product,2,https://example.com/a.jpg,USD','waiting');
+    const [product]=await f.db.query('SELECT id FROM products WHERE catalog_id=$1',[imported.id]);
+    const batch=randomUUID(),reel=randomUUID(),shot=randomUUID(),job=randomUUID(),completedHook=randomUUID();
+    await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key) VALUES($1,$2,$3,$4)',[batch,user.tenant_id,imported.id,'wait']);
+    await f.db.query("INSERT INTO reels(id,tenant_id,batch_id,product_id,rank,selection) VALUES($1,$2,$3,$4,1,'{}')",[reel,user.tenant_id,batch,product.id]);
+    await f.db.query("INSERT INTO shots(id,tenant_id,reel_id,ordinal,plan,decision) VALUES($1,$2,$3,2,'{}','{}')",[shot,user.tenant_id,reel]);
+    await f.db.query("INSERT INTO shots(id,tenant_id,reel_id,ordinal,plan,decision,status,progress) VALUES($1,$2,$3,1,'{}','{}','complete','{\"stage\":\"complete\",\"state\":\"complete\"}')",[completedHook,user.tenant_id,reel]);
+    await f.db.query("INSERT INTO jobs(id,tenant_id,batch_id,reel_id,shot_id,kind) VALUES($1,$2,$3,$4,$5,'redo')",[job,user.tenant_id,batch,reel,completedHook]);
+    let attempts=0;
+    worker=new Worker(f.db,f.config,{reel:async()=>{attempts++;throw new ProviderBusy('Waiting for a Hugging Face generation slot.');}} as any);
+    worker.start();
+    let row:any;
+    for(let i=0;i<100;i++) {
+      [row]=await f.db.query('SELECT status,available_at,attempts FROM jobs WHERE id=$1',[job]);
+      if(row.attempts===1&&row.status==='queued') break;
+      await new Promise(resolve=>setTimeout(resolve,30));
+    }
+    worker.stop();
+    assert.equal(attempts,1);
+    assert.equal(row.status,'queued');
+    assert.ok(new Date(row.available_at).getTime()>Date.now());
+    const [saved]=await f.db.query('SELECT status,asset_id,progress FROM shots WHERE id=$1',[shot]);
+    assert.equal(saved.asset_id,null);
+    assert.equal(saved.progress.stage,'waiting_provider');
+    assert.equal((await f.db.query('SELECT progress FROM shots WHERE id=$1',[completedHook]))[0].progress.state,'complete');
+    assert.equal((await f.db.query('SELECT status FROM reels WHERE id=$1',[reel]))[0].status,'waiting_provider');
+  } finally {worker?.stop();await f.db.close();}
+});
+test('connection errors before submission retry safely and do not create uncertain calls',async()=>{
+  const f=await fixture();try{
+    const user=await f.user('connect_brand'),calls=new Calls(f.db,f.config,async()=>{});
+    let attempts=0;
+    const spec={tenant:user.tenant_id,key:'connect',provider:'huggingface',model:'test',operation:'image_to_video'};
+    const result=await calls.run(spec,async()=>{attempts++;if(attempts<3)throw new BeforeSubmissionError('Connection failed before submission');return {value:{saved:true}};});
+    assert.equal(result.saved,true);
+    assert.equal(attempts,3);
+    assert.equal((await f.db.query("SELECT count(*)::int AS count FROM ai_calls WHERE status='uncertain'"))[0].count,0);
+    await assert.rejects(()=>calls.run({...spec,key:'always-offline'},async()=>{throw new BeforeSubmissionError('Connection failed before submission');}),BeforeSubmissionError);
+    assert.equal((await f.db.query("SELECT status FROM ai_calls WHERE call_key=$1",[user.tenant_id+':always-offline:3']))[0].status,'failed');
+  }finally{await f.db.close();}
 });
 test('429 retries are capped and successful calls are reused',async()=>{
   const f=await fixture(); try {

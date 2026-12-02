@@ -50,7 +50,7 @@ export class Agents {
   }
   async director(tenant: string, reelId: string, product: any) {
     const result = await this.ask(tenant, `${reelId}:director`, 'director',
-      'Create exactly three shots in order hook, hero, cta with durations 3, 5, 4 seconds respectively. Keep voiceOver to at most 5, 9, 6 words respectively. Use only supplied product facts and avoid invented claims. Visual instructions must refer to the original photo, keep the entire product visible and ask for a subtle camera push with no product deformation. Return {"shots":[{"type":"hook|hero|cta","durationSeconds":3,"onScreenText":"...","voiceOver":"...","visual":"..."}]}.', product, directorSchema);
+      'Create exactly three shots in order hook, hero, cta with durations 3, 5, 4 seconds respectively. Keep voiceOver to at most 5, 9, 6 words respectively. Use only supplied product facts and avoid invented claims. Visual instructions must refer to the original photo and preserve the product identity. For the hero, describe a visually engaging, physically plausible camera arc or restrained product rotation, appropriate to the product, with stable framing and no zoom in or out. Keep the whole product visible and preserve its shape, colour, logos and text. Return {"shots":[{"type":"hook|hero|cta","durationSeconds":3,"onScreenText":"...","voiceOver":"...","visual":"..."}]}.', product, directorSchema);
     if (result.shots.map(s => s.type).join(',') !== 'hook,hero,cta' || result.shots.reduce((n,s) => n+s.durationSeconds, 0) < 10 || result.shots.reduce((n,s) => n+s.durationSeconds, 0) > 15) throw new Error('Director returned invalid shot sequence or duration.');
     return result;
   }

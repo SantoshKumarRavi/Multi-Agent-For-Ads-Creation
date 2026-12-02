@@ -24,6 +24,7 @@ const config = loadConfig();
 const db = await new Database().open(config);
 const auth = new Auth(db,config), catalog = new Catalog(db), budget = new Budget(db,config), calls = new Calls(db,config);
 const agents = new Agents(config,calls), media = new Media(config,db,calls,budget,agents), graph = new Workflow(db,config,agents,budget,media);
+await budget.reconcileRejectedReservations();
 await media.migrateExistingAssets();
 const worker = new Worker(db,config,graph);
 const credentials = z.object({username:z.string().regex(/^[a-zA-Z0-9_.-]{3,40}$/),password:z.string().min(8).max(200)});
@@ -186,6 +187,8 @@ class Api {
       }
       if (method === 'POST' && /^\/jobs\/[^/]+\/retry$/.test(route)) {
         const id=idSchema.parse(route.split('/')[2]);
+        const [previous]=await db.query("SELECT error FROM jobs WHERE id=$1 AND tenant_id=$2 AND status='needs_person'",[id,user.tenant_id]);
+        if(previous && /uncertain provider|needs reconciliation|reconcile before/i.test(previous.error||'')) throw new HttpException('This generation has an uncertain provider result. Open the unfinished hero shot and use Start a fresh generation to request a new attempt.',409);
         const [job]=await db.query("UPDATE jobs SET status='queued',error=NULL WHERE id=$1 AND tenant_id=$2 AND status='needs_person' RETURNING *",[id,user.tenant_id]);
         if(!job) throw new HttpException('Job not available to retry',404); return send({ok:true});
       }

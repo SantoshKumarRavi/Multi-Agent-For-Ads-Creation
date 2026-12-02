@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS reservations (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id),
  seconds numeric NOT NULL, credits numeric NOT NULL, status text NOT NULL DEFAULT 'reserved'
 );
+ALTER TABLE reservations ADD COLUMN IF NOT EXISTS provider_slot_until timestamptz;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS available_at timestamptz NOT NULL DEFAULT now();
 CREATE TABLE IF NOT EXISTS budget_events (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), reservation_id text NOT NULL,
  outcome text NOT NULL, reason text NOT NULL, details jsonb NOT NULL DEFAULT '{}',

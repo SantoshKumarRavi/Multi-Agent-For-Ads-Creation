@@ -1,12 +1,17 @@
 import type { Config } from './config.js';
 
 class StorageError extends Error {
+  // Preserve status/code so callers can tell a missing bucket from an actual permission/network failure.
   constructor(public status:number,public code:string) { super(`Supabase Storage request failed (HTTP ${status}${code?`, ${code}`:''})`); }
 }
 
+// Private Supabase Storage adapter owned by Media; keeps cloud file access on the backend.
 export class Storage {
+  // Keep Supabase configuration together so media code does not directly construct authenticated HTTP requests.
   constructor(private config: Config) {}
+  // Server-only storage is disabled in tests and unless both project URL and secret credential are configured.
   get enabled() { return this.config.NODE_ENV !== 'test' && !!this.config.SUPABASE_URL && !!this.config.SUPABASE_SECRET_KEY; }
+  // Shared REST boundary validates the Supabase host, attaches the private key, and bounds request duration.
   private async request(path: string, init: RequestInit = {}) {
     const url = new URL(this.config.SUPABASE_URL);
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.supabase.co')) throw new Error('Invalid Supabase project URL');
@@ -17,6 +22,7 @@ export class Storage {
     }
     return response;
   }
+  // Called by media startup migration; create the bucket if absent and reject public visibility.
   async ensureBucket() {
     try { await this.request(`bucket/${encodeURIComponent(this.config.SUPABASE_STORAGE_BUCKET)}`); }
     catch (error) {
@@ -26,10 +32,13 @@ export class Storage {
     const info=await (await this.request(`bucket/${encodeURIComponent(this.config.SUPABASE_STORAGE_BUCKET)}`)).json() as {public?:boolean};
     if (info.public) throw new Error('Supabase media bucket must be private');
   }
+  // Encode each tenant/reel/object key segment independently for the Storage REST path.
   private objectPath(key: string) { return `object/${encodeURIComponent(this.config.SUPABASE_STORAGE_BUCKET)}/${key.split('/').map(encodeURIComponent).join('/')}`; }
+  // Media.asset calls this to upload bytes and then records the supabase:// key in PostgreSQL.
   async upload(key:string,bytes:Buffer,contentType:string) {
     await this.request(this.objectPath(key),{method:'POST',headers:{'Content-Type':contentType,'x-upsert':'true'},body:new Uint8Array(bytes)});
   }
+  // Media.materialize calls this when a stored object must be streamed or passed to FFmpeg.
   async download(key:string) {
     const response=await this.request(`object/authenticated/${encodeURIComponent(this.config.SUPABASE_STORAGE_BUCKET)}/${key.split('/').map(encodeURIComponent).join('/')}`);
     return Buffer.from(await response.arrayBuffer());

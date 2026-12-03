@@ -15,13 +15,20 @@ import type { Database } from './database.js';
 import type { Budget } from './budget.js';
 import type { Agents } from './agents.js';
 
+// Promise-based FFmpeg/FFprobe runner; argument arrays avoid shell interpolation of paths and user content.
 const run = promisify(execFile);
+// Escape paths used inside FFmpeg filter syntax (separate from shell escaping; commands use execFile arrays).
 const quote = (p: string) => p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+// Format seconds as an FFmpeg subtitle timestamp with centisecond precision.
 const stamp = (s: number) => { const cs = Math.max(0,Math.round(s*100)); return `${Math.floor(cs/360000)}:${String(Math.floor(cs/6000)%60).padStart(2,'0')}:${String(Math.floor(cs/100)%60).padStart(2,'0')}.${String(cs%100).padStart(2,'0')}`; };
+// Media adapter instantiated by main.ts; owns image, video, voice, caption, storage, and FFmpeg operations.
 export class Media {
   readonly storage: Storage;
+  // Construct the media pipeline with its provider, budget, database, and storage dependencies.
   constructor(private c: Config, private db: Database, private calls: Calls, private budget: Budget, private agents: Agents) { this.storage=new Storage(c); }
+  // Return/create an isolated working folder; cloud-backed media uses a temporary local render cache.
   async folder(tenant: string, reel: string) { const dir = path.join(this.storage.enabled ? path.join(os.tmpdir(),'grapes-media') : this.c.MEDIA_DIR, tenant, reel); await mkdir(dir,{recursive:true}); return dir; }
+  // Resolve a legacy/local DB path and reject relative traversal outside the configured media directory.
   resolveAssetPath(storedPath: string) {
     if (path.isAbsolute(storedPath)) return path.resolve(storedPath);
     const root = path.resolve(this.c.MEDIA_DIR);
@@ -29,6 +36,7 @@ export class Media {
     if (resolved !== root && !resolved.startsWith(root + path.sep)) throw new Error('Invalid stored media path');
     return resolved;
   }
+  // Turn a local or supabase:// reference into a local path for HTTP streaming and FFmpeg.
   async materialize(storedPath: string) {
     if (!storedPath.startsWith('supabase://')) return this.resolveAssetPath(storedPath);
     if (!this.storage.enabled) throw new Error('Supabase Storage is not configured');
@@ -44,6 +52,7 @@ export class Media {
     }
     return file;
   }
+  // Persist bytes/cloud key, checksum, ownership, kind, and metadata; return the database asset ID.
   async asset(tenant: string, reel: string, shot: string | null, kind: string, file: string, metadata: object = {}) {
     const bytes = await readFile(file); const id = randomUUID();
     const key=`${tenant}/${reel}/${id}${path.extname(file)}`;
@@ -53,6 +62,7 @@ export class Media {
       [id,tenant,reel,shot,kind,stored,createHash('sha256').update(bytes).digest('hex'),JSON.stringify(metadata)]);
     return id;
   }
+  // Startup migration ensures a private bucket and moves local assets/recoverable generated clips into it.
   async migrateExistingAssets() {
     if (!this.storage.enabled) return;
     await this.storage.ensureBucket();
@@ -89,6 +99,7 @@ export class Media {
       AND c.operation='image_to_video' AND c.response->>'source_image' IS NOT NULL
       AND c.response->>'source_image' NOT LIKE 'supabase://%'`);
   }
+  // Reuse or safely download/normalize the catalog photo used by I2V generation and identity critique.
   async source(tenant: string, reel: string, product: any) {
     const [old] = await this.db.query("SELECT * FROM assets WHERE tenant_id=$1 AND reel_id=$2 AND kind='source' ORDER BY created_at DESC LIMIT 1",[tenant,reel]);
     if (old) return this.materialize(old.path);
@@ -98,10 +109,13 @@ export class Media {
     await this.asset(tenant,reel,null,'source',file,{ source_url: product.image_url });
     return file;
   }
+  // Still-photo fallback animation; tracked as cheap_motion so it is never counted as genuine I2V.
   async cheap(source: string, output: string, duration: number) {
     const { RENDER_WIDTH:w, RENDER_HEIGHT:h } = this.c;
     await run(this.c.FFMPEG_PATH,['-y','-loop','1','-i',source,'-vf',`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,zoompan=z='min(zoom+0.00015,1.035)':d=${duration*25}:s=${w}x${h}:fps=25,format=yuv420p`,'-t',String(duration),'-an','-c:v','libx264','-preset','veryfast',output],{ timeout: 240000, maxBuffer: 1024*1024 });
   }
+  // Reserve budget, submit the original image to Gradio, record the provider call, then download its clip.
+  // Unknown post-submission outcomes are handled conservatively to avoid silently duplicating generations.
   async genuine(tenant: string, reel: string, shot: any, source: string, retry: number) {
     const reservation = `${shot.id}:i2v:${retry}`;
     await reportProgress(this.db,tenant,shot.id,'budget','Checking available video budget and provider capacity.');
@@ -170,6 +184,7 @@ export class Media {
       throw error;
     } finally { clearInterval(slotHeartbeat); }
   }
+  // Retry only clip transfer, not generation; the saved provider URL allows download-only recovery.
   async downloadGenerated(tenant: string, shot: string, url: string, output: string) {
     for (let attempt=1;attempt<=3;attempt++) {
       await reportProgress(this.db,tenant,shot,'download',`Downloading the generated video · attempt ${attempt} of 3. The saved generation will be reused if the transfer fails.`);
@@ -185,6 +200,7 @@ export class Media {
     }
     throw new DownloadPending('Video generation finished, but its download failed after three attempts. Retry resumes the saved download.');
   }
+  // Sample three video frames and compare them, with the source photo, through the Critic agent.
   async critic(tenant: string, reel: string, shot: any, product: any, source: string, video: string, attempt: number) {
     const dir = await this.folder(tenant,reel);
     const frames: Buffer[] = [await readFile(source)];
@@ -198,6 +214,7 @@ export class Media {
     }
     return this.agents.critic(tenant,`${shot.id}:critic:${attempt}`,{title:product.title},frames);
   }
+  // Generate narration with Piper or ElevenLabs, then get Groq Whisper word timings for captions.
   async voice(tenant: string, reel: string, shot: any) {
     await reportProgress(this.db,tenant,shot.id,'voice','Creating the voice-over for this shot.');
     const dir = await this.folder(tenant,reel); const audio = path.join(dir,`${shot.id}-voice.wav`);
@@ -229,6 +246,7 @@ export class Media {
     });
     await writeFile(transcript,JSON.stringify(words)); return {audio,words};
   }
+  // Add narration, aligned captions, and the chosen visual into one vertical shot video.
   async composeShot(tenant: string, reel: string, shot: any, visual: string) {
     const dir = await this.folder(tenant,reel); const output = path.join(dir,`${shot.id}-composed.mp4`);
     const { audio, words } = await this.voice(tenant,reel,shot);
@@ -253,6 +271,7 @@ export class Media {
       '-map','[v]','-map','[mix]','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast','-c:a','aac','-ar','44100','-ac','2',output],{timeout:300000,maxBuffer:1024*1024});
     return output;
   }
+  // Join the rendered shots in storyboard order to create the final reel file.
   async assemble(tenant: string, reel: string, shots: string[]) {
     const dir = await this.folder(tenant,reel); const list = path.join(dir,`concat-${randomUUID()}.txt`); const output = path.join(dir,`reel-${randomUUID()}.mp4`);
     await writeFile(list,shots.map(file => `file '${file.replace(/\\/g,'/').replace(/'/g,"'\\''")}'`).join('\n'));

@@ -2,6 +2,7 @@ import type { Config } from './config.js';
 import type { Database } from './database.js';
 
 export async function providerQuotas(db:Database,config:Config,forceRefresh=false){
+  // Dashboard quota reader: refresh/caches Hugging Face data when available and marks other provider balances unavailable.
   const [cached]=await db.query('SELECT * FROM provider_snapshots WHERE provider=$1',['huggingface']);
   let hf=cached?.snapshot;
   let syncedAt=cached?.synced_at;

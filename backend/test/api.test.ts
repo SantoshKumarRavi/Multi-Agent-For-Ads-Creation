@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+// Integration test launches the real Nest server against its isolated test database and exercises cookie-scoped routes.
 test('HTTP sessions isolate catalogs and repeated batch requests create one job',async()=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'grapes-api-'));
   const port=21000+Math.floor(Math.random()*20000);

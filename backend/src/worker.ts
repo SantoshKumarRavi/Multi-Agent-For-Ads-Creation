@@ -5,14 +5,19 @@ import type { Workflow } from './workflow.js';
 import { reportProgress } from './progress.js';
 import { ProviderBusy } from './calls.js';
 
+// In-process queue consumer instantiated by main.ts; it coordinates durable job rows with the LangGraph workflow.
 export class Worker {
   private running = false;
   private active = 0;
   private timer?: NodeJS.Timeout;
   private id = randomUUID();
   constructor(private db: Database,private c: Config,private graph: Workflow) {}
+  // main.ts starts polling after startup checks; tick immediately, then poll every 1.5 seconds.
   start() { if (this.c.WORKER_ENABLED !== 'true') return; this.running = true; this.timer = setInterval(() => void this.tick(),1500); void this.tick(); }
+  // Stop future polling during graceful server shutdown.
   stop() { this.running = false; if (this.timer) clearInterval(this.timer); }
+  // Atomically claim a queued/expired job, renew a lease while running, invoke a graph, and record outcomes.
+  // Provider-capacity waits are requeued; uncertain or unrecoverable states are surfaced for human action.
   private async tick() {
     if (!this.running || this.active >= this.c.WORKER_CONCURRENCY) return;
     this.active++;

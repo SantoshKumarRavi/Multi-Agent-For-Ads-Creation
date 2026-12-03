@@ -2,11 +2,14 @@ import type { Database } from './database.js';
 import type { Config } from './config.js';
 import { randomUUID } from 'node:crypto';
 
+// Budget service instantiated in main.ts; coordinates per-brand and shared-provider caps in PostgreSQL.
 export class Budget {
   constructor(private db: Database, private config: Config) {}
+  // Heartbeat used during a long provider request so another worker will not claim the same concurrency slot.
   async keepProviderSlot(id:string) {
     await this.db.query("UPDATE reservations SET provider_slot_until=$1 WHERE id=$2 AND status='reserved' AND provider_slot_until>now()",[new Date(Date.now()+this.config.PROVIDER_TIMEOUT_MS+60000),id]);
   }
+  // Startup repair: release only confirmed quota rejections with no successful or in-flight matching call.
   async reconcileRejectedReservations() {
     const rows=await this.db.query(`SELECT DISTINCT r.id FROM reservations r JOIN ai_calls c
       ON c.tenant_id=r.tenant_id AND c.call_key LIKE r.tenant_id || ':' || r.id || ':%'
@@ -17,6 +20,7 @@ export class Budget {
     for(const row of rows) await this.settle(row.id,true);
     return rows.length;
   }
+  // Dashboard limit edit; existing usage/reservations cannot be made invalid by lowering a cap.
   async updateLimits(tenant: string, scope: 'shared' | 'brand', seconds: number, credits: number) {
     const id = scope === 'shared' ? 'provider:huggingface' : 'tenant:' + tenant;
     return this.db.transaction(async tx => {
@@ -28,6 +32,7 @@ export class Budget {
       await tx.query('UPDATE budgets SET seconds_limit=$1, credits_limit=$2 WHERE id=$3', [seconds, credits, id]);
     });
   }
+  // Called before Hugging Face submission. Ordered row locks make shared + tenant checks atomic across parallel jobs.
   async reserve(tenant: string, id: string, seconds = this.config.I2V_MAX_SECONDS, credits = this.config.I2V_CREDITS_PER_CALL) {
     if (seconds <= 0 || credits <= 0) throw new Error('Reservation units must be positive');
     return this.db.transaction(async tx => {
@@ -61,6 +66,7 @@ export class Budget {
       return true;
     });
   }
+  // Release confirmed unused capacity, or conservatively move the upper-bound reservation into used totals.
   async settle(id: string, release = false) {
     await this.db.transaction(async tx => {
       // Same lock order as reserve avoids deadlocks under external PostgreSQL.
@@ -77,6 +83,7 @@ export class Budget {
         [randomUUID(),r.tenant_id,id,release?'released':'consumed',release?'Reservation released after confirmed no usage':'Reservation charged to internal cap',JSON.stringify({seconds:Number(r.seconds),credits:Number(r.credits)})]);
     });
   }
+  // Dashboard and Budget-agent input; labels these as application caps, not provider account balances.
   async snapshot(tenant: string) {
     const rows = await this.db.query('SELECT * FROM budgets WHERE id IN ($1,$2) ORDER BY id', ['provider:huggingface', 'tenant:' + tenant]);
     return rows.map(r => ({ ...r, scope: r.id.startsWith('provider:') ? 'shared provider account' : 'brand',

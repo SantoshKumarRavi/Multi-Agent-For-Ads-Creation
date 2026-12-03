@@ -12,8 +12,10 @@ const productSchema = z.object({ source_id: z.string().min(1).max(300), title: z
   created_at: z.string().nullable().default(null), description: z.string().max(4000).default('') });
 export type ProductFacts = z.infer<typeof productSchema>;
 export const stores = { default: 'https://mock.shop/api' };
+// Catalog service instantiated by main.ts; both import routes normalize into the same persisted product model.
 export class Catalog {
   constructor(private db: Database) {}
+  // Shared import sink: validate/normalize rows, remove duplicate source IDs, fingerprint, and persist idempotently.
   async save(tenant: string, name: string, source: string, input: unknown[]) {
     const products = input.map(p => productSchema.parse(p));
     const unique = [...new Map(products.map(p => [p.source_id, p])).values()];
@@ -29,6 +31,7 @@ export class Catalog {
       return (await tx.query('SELECT * FROM catalogs WHERE id=$1', [id]))[0];
     });
   }
+  // Convert supported CSV headers into the canonical product format used by the mock.shop importer.
   async csv(tenant: string, text: string, name: string) {
     let rows: Record<string,string>[];
     try { rows = parse(text, { columns: true, skip_empty_lines: true, trim: true, bom: true, max_record_size: 100000 }); }
@@ -40,6 +43,7 @@ export class Catalog {
       created_at: r.created_at || null, description: r.description || '',
     })));
   }
+  // Fetch at most 100 products using the allowlisted mock.shop endpoint and its cursor pagination.
   async mock(tenant: string, store: keyof typeof stores) {
     if (!(store in stores)) throw new HttpException('Unknown demo store', 400);
     const all: unknown[] = []; let cursor: string | null = null;

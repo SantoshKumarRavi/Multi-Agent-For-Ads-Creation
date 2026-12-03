@@ -4,9 +4,11 @@ import { loadConfig } from './config.js';
 import { Database } from './database.js';
 import { Auth, verifyPassword } from './auth.js';
 
+// Demo account seeder: creates/verifies isolated brands and writes generated credentials only to ignored backend/.env.
 const config=loadConfig(), db=await new Database().open(config), auth=new Auth(db,config);
 let env=await readFile('.env','utf8');
 try {
+  // Ten independent demo brands exercise tenant isolation; re-runs preserve established credentials.
   for (const letter of 'ABCDEFGHIJ') {
     const name=`grapes_brand_${letter.toLowerCase()}`;
     const usernameKey=`TEST_USER_${letter}_USERNAME`,passwordKey=`TEST_USER_${letter}_PASSWORD`;

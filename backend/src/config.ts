@@ -4,6 +4,7 @@ import path from 'node:path';
 
 const positive = (fallback: number) => z.coerce.number().positive().default(fallback);
 const nonnegative = (fallback: number) => z.coerce.number().nonnegative().default(fallback);
+// Central environment contract; Zod coerces numeric settings and supplies documented defaults.
 export const configSchema = z.object({
   DATABASE_URL: z.string().default(''), DATABASE_SSL_CA_FILE: z.string().default(''), PORT: positive(3000),
   FRONTEND_URL: z.string().url().default('http://localhost:5173'),
@@ -30,6 +31,7 @@ export const configSchema = z.object({
   RENDER_HEIGHT: z.coerce.number().int().positive().default(1280), CAPTION_FONT: z.string().default('Arial'),
 });
 export type Config = z.infer<typeof configSchema>;
+// Used by the server and utility scripts; validates required DB/TLS/render settings and resolves local paths.
 export function loadConfig(overrides: Record<string, unknown> = {}): Config {
   const c = configSchema.parse({ ...process.env, ...overrides });
   if (!c.DATABASE_URL && c.NODE_ENV !== 'test') {
@@ -50,6 +52,7 @@ export function loadConfig(overrides: Record<string, unknown> = {}): Config {
   }
   return c;
 }
+// Used by /api/health and the UI to explain which cloud rendering capabilities are currently enabled.
 export function readiness(c: Config) {
   const missing: string[] = [];
   if (c.FREE_TIER_CONFIRMED !== 'true') missing.push('FREE_TIER_CONFIRMED');

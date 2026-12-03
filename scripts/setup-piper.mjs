@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Optional Windows setup utility: download Piper and its voice model, print checksums, and record source/license metadata.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const destination = path.join(root,'backend','tools','piper');
 const voices = path.join(destination,'voices');

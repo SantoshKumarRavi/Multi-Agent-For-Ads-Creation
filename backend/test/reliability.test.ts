@@ -17,12 +17,14 @@ import { Worker } from '../src/worker.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+// Shared test harness: fresh in-memory PostgreSQL-compatible DB, test config, auth, and helper to create tenants.
 async function fixture(options: Record<string,unknown> = {}) {
   const config=loadConfig({NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',VIDEO_PROVIDER_CONCURRENCY:'5',PROVIDER_VIDEO_SECONDS:'10',PROVIDER_VIDEO_CREDITS:'2',TENANT_VIDEO_SECONDS:'10',TENANT_VIDEO_CREDITS:'2',...options});
   const db=await new Database().open(config); const auth=new Auth(db,config);
   async function user(name:string) { const session=await auth.register(name,'test-password-123',name); return auth.resolve(session.token); }
   return {config,db,auth,user};
 }
+// Security regression: tenant identity comes from login session and cross-brand catalog reads are isolated.
 test('accounts derive brand from the session and catalog data is isolated',async()=>{
   const f=await fixture(); try {
     const a=await f.user('brand_a'),b=await f.user('brand_b');
@@ -34,6 +36,7 @@ test('accounts derive brand from the session and catalog data is isolated',async
     await assert.rejects(()=>f.auth.resolve('made-up-token'));
   } finally {await f.db.close();}
 });
+// Concurrency regression: parallel callers must serialize reservations against both shared and tenant caps.
 test('five concurrent reservations cannot exceed shared tenant and provider budgets',async()=>{
   const f=await fixture(); try {
     const a=await f.user('budget_brand'),budget=new Budget(f.db,f.config);
@@ -53,6 +56,7 @@ test('five concurrent reservations cannot exceed shared tenant and provider budg
     assert.equal(Number(r.seconds_used),5); assert.equal(Number(r.seconds_reserved),5);
   } finally {await f.db.close();}
 });
+// Budget edits must not lower configured limits below already consumed or reserved amounts.
 test('budget limit changes preserve usage and active reservations',async()=>{
   const f=await fixture(); try {
     const a=await f.user('limit_brand'),budget=new Budget(f.db,f.config);
@@ -66,6 +70,7 @@ test('budget limit changes preserve usage and active reservations',async()=>{
     assert.ok((await budget.snapshot(a.tenant_id)).every(r=>r.remaining_seconds===16.5));
   } finally {await f.db.close();}
 });
+// Expired slot leases permit another provider call without prematurely releasing financial/app-budget reservation.
 test('expired provider slots stop blocking capacity while held budget remains counted',async()=>{
   const f=await fixture({VIDEO_PROVIDER_CONCURRENCY:'1',PROVIDER_VIDEO_SECONDS:'50',PROVIDER_VIDEO_CREDITS:'10',TENANT_VIDEO_SECONDS:'50',TENANT_VIDEO_CREDITS:'10'});
   try {
@@ -82,6 +87,7 @@ test('expired provider slots stop blocking capacity while held budget remains co
     assert.equal((await f.db.query("SELECT count(*)::int AS count FROM reservations WHERE status='reserved' AND provider_slot_until>now()"))[0].count,1);
   } finally {await f.db.close();}
 });
+// Confirmed quota rejection is known no-use and may safely release a held reservation.
 test('confirmed ZeroGPU rejection releases a legacy held reservation without charging usage',async()=>{
   const f=await fixture({VIDEO_PROVIDER_CONCURRENCY:'1'});
   try {
@@ -97,6 +103,7 @@ test('confirmed ZeroGPU rejection releases a legacy held reservation without cha
     assert.equal(await budget.reserve(user.tenant_id,'quota-next',3.5,1),true);
   } finally {await f.db.close();}
 });
+// Worker capacity waits should reschedule work while keeping the shot incomplete and its progress visible.
 test('worker requeues capacity waits and preserves the unfinished shot',async()=>{
   const f=await fixture({WORKER_ENABLED:'true'});
   let worker:Worker|undefined;
@@ -130,6 +137,7 @@ test('worker requeues capacity waits and preserves the unfinished shot',async()=
     assert.equal((await f.db.query('SELECT status FROM reels WHERE id=$1',[reel]))[0].status,'waiting_provider');
   } finally {worker?.stop();await f.db.close();}
 });
+// Pre-submission failures can retry because the provider could not have started an untracked generation.
 test('connection errors before submission retry safely and do not create uncertain calls',async()=>{
   const f=await fixture();try{
     const user=await f.user('connect_brand'),calls=new Calls(f.db,f.config,async()=>{});
@@ -143,6 +151,7 @@ test('connection errors before submission retry safely and do not create uncerta
     assert.equal((await f.db.query("SELECT status FROM ai_calls WHERE call_key=$1",[user.tenant_id+':always-offline:3']))[0].status,'failed');
   }finally{await f.db.close();}
 });
+// Provider-call policy test: honor Retry-After, cap retries, reuse success, and hold ambiguous timeout outcomes.
 test('429 retries are capped and successful calls are reused',async()=>{
   const f=await fixture(); try {
     const user=await f.user('retry_brand'), waits:number[]=[]; const calls=new Calls(f.db,f.config,async ms=>{waits.push(ms)}); let n=0;
@@ -155,6 +164,7 @@ test('429 retries are capped and successful calls are reused',async()=>{
     await assert.rejects(()=>calls.run({...spec,key:'timeout'},async()=>{submits++;return {value:{ok:true}};}),AmbiguousCall); assert.equal(submits,1);
   } finally {await f.db.close();}
 });
+// Replay test: interrupted workflow work reuses stored selection and completed shots instead of regenerating them.
 test('LangGraph replay retains completed product selection and shot assets',async()=>{
   const f=await fixture(); try {
     const user=await f.user('graph_brand'), cat=new Catalog(f.db);
@@ -183,6 +193,7 @@ test('LangGraph replay retains completed product selection and shot assets',asyn
     assert.equal(current[0].asset_id,before[0].asset_id);assert.notEqual(current[1].asset_id,before[1].asset_id);assert.equal(current[2].asset_id,before[2].asset_id);assert.equal(current[1].plan.onScreenText,'Revised');
   } finally {await f.db.close();}
 });
+// Media fallback contract: output is portrait video derived from the input image and stays distinct from I2V mode.
 test('FFmpeg creates vertical still motion using the real source photo',async()=>{
   const folder=await mkdtemp(path.join(os.tmpdir(),'grapes-media-')); const f=await fixture({MEDIA_DIR:folder,RENDER_WIDTH:'180',RENDER_HEIGHT:'320'});
   try { const source=path.join(folder,'source.jpg'),out=path.join(folder,'motion.mp4');await sharp({create:{width:400,height:400,channels:3,background:'#c5dfe9'}}).jpeg().toFile(source);
@@ -190,6 +201,7 @@ test('FFmpeg creates vertical still motion using the real source photo',async()=
     await media.cheap(source,out,1);assert.ok((await readFile(out)).length>500);
   } finally {await f.db.close();await rm(folder,{recursive:true,force:true});}
 });
+// Composition contract: sampled word timestamps drive captions while audio and a generated local music bed are mixed.
 test('FFmpeg composes word-timed captions, narration and a music bed',async()=>{
   const folder=await mkdtemp(path.join(os.tmpdir(),'grapes-compose-')); const f=await fixture({MEDIA_DIR:folder,RENDER_WIDTH:'180',RENDER_HEIGHT:'320'});
   try {
@@ -205,6 +217,7 @@ test('FFmpeg composes word-timed captions, narration and a music bed',async()=>{
     assert.ok((await readFile(reel)).length>500);
   } finally {await f.db.close();await rm(folder,{recursive:true,force:true});}
 });
+// Path safety regression: relative saved assets must continue resolving under MEDIA_DIR after relocation.
 test('media asset keys resolve under a relocated media directory',async()=>{
   const dbdir=await mkdtemp(path.join(os.tmpdir(),'grapes-relocate-'));
   const oldDir=path.join(dbdir,'old-media'),newDir=path.join(dbdir,'new-media');

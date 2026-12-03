@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Database } from './database.js';
 import type { Config } from './config.js';
 
+// Marker errors guide Worker/Media decisions without relying on provider-specific message parsing.
 export class AmbiguousCall extends Error {}
 export class DownloadPending extends Error {}
 export class ProviderBusy extends Error {}
@@ -9,7 +10,9 @@ export class BeforeSubmissionError extends Error {}
 export class ProviderError extends Error {
   constructor(message: string, public status: number, public retryAfterMs = 0) { super(message); }
 }
+// Retry helper shared by provider call handling and media download recovery.
 export const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+// Normalize HTTP status and Retry-After before provider-specific code handles the failure.
 export async function checked(response: Response) {
   if (!response.ok) {
     const retry = response.headers.get('retry-after');
@@ -20,8 +23,10 @@ export async function checked(response: Response) {
   return response;
 }
 export type CallSpec = { tenant: string; key: string; provider: string; model: string; operation: string; inputUnits?: object; promptVersion?: string; safeRetry?: boolean };
+// Provider-call ledger instantiated once at startup and shared by every AI/media adapter.
 export class Calls {
   constructor(private db: Database, private config: Config, private sleep = delay) {}
+  // All external AI/media API calls pass here for audit rows, stable idempotency keys, and bounded safe retries.
   async run<T>(spec: CallSpec, perform: (attempt: number) => Promise<{ value: T; outputUnits?: object; requestId?: string }>): Promise<T> {
     for (let attempt = 1; attempt <= this.config.PROVIDER_MAX_ATTEMPTS; attempt++) {
       const key = spec.tenant + ':' + spec.key + ':' + attempt;

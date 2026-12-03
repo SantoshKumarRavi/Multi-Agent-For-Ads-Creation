@@ -20,6 +20,7 @@ import { Worker } from './worker.js';
 import { providerQuotas } from './quotas.js';
 import { reportProgress } from './progress.js';
 
+// Bootstrap the process: load config, connect data, wire services, reconcile persisted state, then create the worker.
 const config = loadConfig();
 const db = await new Database().open(config);
 const auth = new Auth(db,config), catalog = new Catalog(db), budget = new Budget(db,config), calls = new Calls(db,config);
@@ -33,12 +34,14 @@ const idSchema = z.string().uuid();
 
 @Controller('api')
 class Api {
+  // Catch-all route dispatcher for this compact API; branches validate inputs and use the session-derived tenant.
   @All('{*path}') async handle(@Req() req: Request, @Res() res: Response) {
     try {
       const route = req.path.replace(/^\/api/, '');
       const method = req.method;
       const body = req.body ?? {};
       const send = (data: unknown) => res.json(data);
+      // Health and login/register are the only routes handled before resolving an existing authenticated session.
       if (method === 'GET' && route === '/health') return send({ok:true, readiness:readiness(config)});
       if (method === 'POST' && (route === '/register' || route === '/login')) {
         const session = route === '/register'
@@ -60,6 +63,7 @@ class Api {
         catch(e) { throw new HttpException((e as Error).message,409); }
         return send({ok:true});
       }
+      // Tenant-filtered dashboard read model: combine catalog, workflow status, activity, budget, and quota data.
       if (method === 'GET' && route === '/dashboard') {
         const catalogs = await db.query(`SELECT c.*,count(p.id)::int AS product_count FROM catalogs c LEFT JOIN products p ON p.catalog_id=c.id AND p.tenant_id=c.tenant_id WHERE c.tenant_id=$1 GROUP BY c.id ORDER BY c.created_at DESC`,[user.tenant_id]);
         const batches = await db.query('SELECT * FROM batches WHERE tenant_id=$1 ORDER BY created_at DESC',[user.tenant_id]);
@@ -78,11 +82,13 @@ class Api {
         }
         return send({catalogs,batches,reels,shots,jobs,logs,budgets:await budget.snapshot(user.tenant_id),providerQuotas:await providerQuotas(db,config,req.query.refreshQuota==='1'),readiness:readiness(config)});
       }
+      // Import/catalog routes call Catalog and always scope database reads to the authenticated tenant.
       if (method === 'POST' && route === '/catalog/mock') return send(await catalog.mock(user.tenant_id,'default'));
       if (method === 'POST' && route === '/catalog/csv') { const p=z.object({csv:z.string().max(2000000),name:z.string().min(1).max(100)}).parse(body); return send(await catalog.csv(user.tenant_id,p.csv,p.name)); }
       if (method === 'GET' && /^\/catalog\/[^/]+\/products$/.test(route)) {
         const id=idSchema.parse(route.split('/')[2]); return send(await db.query('SELECT id,title,price,currency,image_url,facts FROM products WHERE tenant_id=$1 AND catalog_id=$2',[user.tenant_id,id]));
       }
+      // Reel detail combines decisions, provider calls, quota events, jobs, shot versions, and stage history for review.
       if (method === 'GET' && /^\/reels\/[^/]+\/details$/.test(route)) {
         const reelId=idSchema.parse(route.split('/')[2]);
         const [reel]=await db.query(`SELECT r.id,r.batch_id,r.product_id,r.selection,r.status,r.review_status,p.title,p.price,p.currency
@@ -114,6 +120,7 @@ class Api {
         if(typeof stored!=='string') throw new HttpException('Generated clip is unavailable',404);
         return res.sendFile(await media.materialize(stored));
       }
+      // Batch creation is intentionally fast: persist an idempotent batch and queue job; worker performs slow work later.
       if (method === 'POST' && route === '/batches') {
         if (!readiness(config).canRender) throw new HttpException('Cloud calls are paused or provider settings are missing. Check /api/health before starting a batch.',409);
         const p=z.object({catalogId:z.string().uuid(),idempotencyKey:z.string().uuid()}).parse(body);
@@ -130,6 +137,7 @@ class Api {
         });
         return send(result);
       }
+      // Review changes are recorded as events so decisions remain auditable.
       if (method === 'POST' && /^\/reels\/[^/]+\/review$/.test(route)) {
         const reel=idSchema.parse(route.split('/')[2]); const p=z.object({action:z.enum(['approved','rejected']),comment:z.string().max(1000).default('')}).parse(body);
         if(p.action==='rejected' && !p.comment.trim()) throw new HttpException('A rejection needs a reason',400);
@@ -139,6 +147,7 @@ class Api {
           await tx.query('INSERT INTO review_events(id,tenant_id,reel_id,user_id,action,comment) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.tenant_id,reel,user.id,p.action,p.comment]);
         }); return send({ok:true});
       }
+      // Normal shot redo creates a new version and job, preserving the other shots and their asset IDs.
       if (method === 'POST' && /^\/shots\/[^/]+\/redo$/.test(route)) {
         const shotId=idSchema.parse(route.split('/')[2]); const p=z.object({comment:z.string().min(1).max(1000),idempotencyKey:z.string().uuid()}).parse(body);
         await db.transaction(async tx => {
@@ -159,6 +168,7 @@ class Api {
           await tx.query('INSERT INTO jobs(id,tenant_id,batch_id,reel_id,shot_id,kind) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.tenant_id,reel.batch_id,s.reel_id,newId,'redo']);
         }); return send({ok:true});
       }
+      // Explicit fresh I2V path for an uncertain/failed generation; distinct from retrying a saved workflow result.
       if (method === 'POST' && /^\/shots\/[^/]+\/fresh-generation$/.test(route)) {
         const shotId=idSchema.parse(route.split('/')[2]);
         const p=z.object({comment:z.string().min(1).max(1000),idempotencyKey:z.string().uuid()}).parse(body);
@@ -185,6 +195,7 @@ class Api {
         });
         return send({ok:true});
       }
+      // Retry known-safe jobs; ambiguous provider submissions must be explicitly reconciled via a fresh generation.
       if (method === 'POST' && /^\/jobs\/[^/]+\/retry$/.test(route)) {
         const id=idSchema.parse(route.split('/')[2]);
         const [previous]=await db.query("SELECT error FROM jobs WHERE id=$1 AND tenant_id=$2 AND status='needs_person'",[id,user.tenant_id]);
@@ -206,6 +217,7 @@ class Api {
   }
 }
 @Module({controllers:[Api]}) class AppModule {}
+// Configure Nest/Express middleware, same-origin browser access, built frontend serving, local bind, and worker start.
 const app=await NestFactory.create(AppModule,{bodyParser:false});
 app.use(express.json({limit:'3mb'})); app.use(cookieParser());
 app.enableCors({origin:config.FRONTEND_URL,credentials:true});
@@ -213,6 +225,7 @@ const frontend=path.resolve('../frontend/dist');
 if (existsSync(frontend)) { app.use(express.static(frontend)); app.use((req:Request,res:Response,next:express.NextFunction) => req.method==='GET' && !req.path.startsWith('/api') ? res.sendFile(path.join(frontend,'index.html')) : next()); }
 await app.listen(config.PORT,'127.0.0.1'); worker.start();
 console.log(`Catalog to Reels running at http://127.0.0.1:${config.PORT}`);
+// Graceful shutdown halts queue polling before closing HTTP and database resources.
 async function close() { worker.stop(); await app.close(); await db.close(); }
 process.on('SIGINT',()=>void close().then(()=>process.exit(0)));
 process.on('SIGTERM',()=>void close().then(()=>process.exit(0)));

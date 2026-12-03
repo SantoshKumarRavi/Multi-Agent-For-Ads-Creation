@@ -6,6 +6,7 @@ import pg from 'pg';
 import { loadConfig, readiness } from './config.js';
 import { Storage } from './storage.js';
 
+// Preflight CLI used by npm run doctor; reports configuration and DB/TLS status without printing secrets or calling AI.
 const c=loadConfig(), r=readiness(c);
 console.log('Configuration check');
 console.log('Database:',c.DATABASE_URL?'Supabase PostgreSQL session pooler, TLS certificate verification enabled':'in-memory test database');

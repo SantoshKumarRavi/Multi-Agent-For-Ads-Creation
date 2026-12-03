@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 
 type Shot = {id:string;ordinal:number;version:number;status:string;plan:any;decision:any;actual_mode:string|null;critic:any;comment:string|null;asset_id:string|null;progress:any};
 type Detail = {reel:any;shots:Shot[];reservations:any[];events:any[];calls:any[];sourceAssetId:string|null;jobs:any[];shotEvents:any[]};
+// Small formatting helpers keep labels consistent across shot history, budgets, and provider-call details.
 const mode = (value:string|null|undefined) => value==='video'?'AI image-to-video':value==='cheap_motion'?'Still-photo motion':value||'Not recorded';
 const value = (n:any) => n===null||n===undefined?'Unavailable':Number.isFinite(Number(n))?Number(n).toFixed(Number(n)%1?2:0):String(n);
 const time = (v:any) => v?new Date(v).toLocaleString():'Not recorded';
 
+// Reusable display/editor for internal caps; parent supplies the save callback so API work stays centralized.
 function BudgetCard({budget:b,editing,save}:{budget:any;editing:boolean;save:(scope:string,seconds:number,credits:number)=>Promise<void>}) {
   const [seconds,setSeconds]=useState(String(b.seconds_limit)),[credits,setCredits]=useState(String(b.credits_limit));
   const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
@@ -24,6 +26,7 @@ function BudgetCard({budget:b,editing,save}:{budget:any;editing:boolean;save:(sc
   </div>;
 }
 
+// Budget tab: display app caps separately from provider-reported balances and offer refresh/edit actions.
 export function QuotaPanel({budgets,quotas,refresh,canManageBudget,saveLimits}:{budgets:any[];quotas:any[];refresh:()=>void;canManageBudget:boolean;saveLimits:(scope:string,seconds:number,credits:number)=>Promise<void>}) {
   const [editing,setEditing]=useState(false);
   return <section className="quota-section" aria-label="Budgets and provider quotas">
@@ -45,6 +48,7 @@ export function QuotaPanel({budgets,quotas,refresh,canManageBudget,saveLimits}:{
   </section>;
 }
 
+// Per-reel explainability panel: fetch saved shot versions/events/calls and expose targeted redo actions.
 export function DecisionDetails({reelId,comments,setComments,action,busy,refreshToken}:{reelId:string;comments:Record<string,string>;setComments:(v:Record<string,string>)=>void;action:(fn:()=>Promise<unknown>)=>void;busy:boolean;refreshToken:string}) {
   const [detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState('');
   useEffect(()=>{let active=true;fetch(`/api/reels/${reelId}/details`,{credentials:'include'}).then(async r=>{const body=await r.json();if(!r.ok)throw new Error(body.error||'Could not load decisions');if(active){setDetail(body);setError('');}}).catch(e=>{if(active)setError(e.message)});return()=>{active=false};},[reelId,refreshToken]);

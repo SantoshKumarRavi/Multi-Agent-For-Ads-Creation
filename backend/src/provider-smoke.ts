@@ -8,12 +8,14 @@ import { Agents } from './agents.js';
 import { Media } from './media.js';
 import { Budget } from './budget.js';
 
+// Optional live smoke checks against configured providers; this is operational tooling, not server startup code.
 const config=loadConfig(),db=await new Database().open(config);
 const calls=new Calls(db,config),agents=new Agents(config,calls);
 const media=new Media(config,db,calls,new Budget(db,config),agents);
 const directory=path.resolve('../evidence');await mkdir(directory,{recursive:true});
 const result: Record<string,unknown>={checkedAt:new Date().toISOString()};
 try {
+  // Check structured text generation, narration/transcription, and a controlled visual-drift critic fixture.
   const [user]=await db.query('SELECT tenant_id FROM users WHERE username=$1',[process.env.TEST_USER_A_USERNAME]);
   if(!user)throw new Error('Run npm run seed first.');
   const tenant=user.tenant_id;

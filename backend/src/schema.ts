@@ -1,3 +1,4 @@
+// Idempotent DDL run by Database.open; defines tenant-owned workflow, audit, budget, and asset records.
 export const schema = `
 CREATE TABLE IF NOT EXISTS schema_migrations (version integer PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS tenants (id text PRIMARY KEY, name text NOT NULL);

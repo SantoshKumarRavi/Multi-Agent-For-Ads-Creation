@@ -2,6 +2,7 @@ import https from 'node:https';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 
+// Exclude private, loopback, link-local, multicast, and reserved IPs before making a URL request.
 function publicAddress(address: string) {
   if (net.isIP(address) === 4) {
     const [a,b] = address.split('.').map(Number);
@@ -11,6 +12,7 @@ function publicAddress(address: string) {
   // Public global-unicast IPv6 only. IPv4-mapped and local addresses are excluded.
   return /^[23]/.test(address);
 }
+// Product and generated-media downloader: require HTTPS/public DNS, pin the chosen address, and cap redirects/bytes/time.
 export async function download(url: string, maxBytes = 25 * 1024 * 1024, redirects = 0, addressIndex = 0, timeoutMs = 60000): Promise<Buffer> {
   const target = new URL(url);
   if (target.protocol !== 'https:' || target.username || target.password || (target.port && target.port !== '443')) throw new Error('Media requires a public HTTPS URL');

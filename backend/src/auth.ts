@@ -4,18 +4,23 @@ import type { Database } from './database.js';
 import type { Config } from './config.js';
 
 export type Identity = { id: string; tenant_id: string; username: string; brand: string };
+// Session storage uses token digests so a database read cannot directly expose valid browser cookies.
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+// Salted, deliberately expensive password hash used by registration and login.
 export function passwordHash(password: string) {
   const salt = randomBytes(16).toString('hex');
   return salt + ':' + scryptSync(password, salt, 64).toString('hex');
 }
+// Constant-time comparison avoids leaking hash-match timing information.
 export function verifyPassword(password: string, hash: string) {
   const [salt, expected] = hash.split(':');
   return timingSafeEqual(Buffer.from(expected, 'hex'), scryptSync(password, salt, 64));
 }
+// Session/auth service instantiated in main.ts and used by registration, login, logout, and protected API requests.
 export class Auth {
   private attempts = new Map<string, { count: number; until: number }>();
   constructor(private db: Database, private config: Config) {}
+  // Create tenant, user, and initial tenant budget in one transaction, then issue a session.
   async register(username: string, password: string, brand: string) {
     const userId = randomUUID(), tenantId = randomUUID();
     const hash = passwordHash(password);
@@ -32,6 +37,7 @@ export class Auth {
     }
     return this.login(username, password, 'registration:' + userId);
   }
+  // Login endpoint uses per-IP throttling and the same failure response for unknown users and bad passwords.
   async login(username: string, password: string, ip: string) {
     const now = Date.now();
     if (this.attempts.size > 10000) for (const [key, value] of this.attempts) if (value.until < now) this.attempts.delete(key);
@@ -47,6 +53,7 @@ export class Auth {
     await this.db.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)', [digest(token), user.id, new Date(now + 86400000)]);
     return { token };
   }
+  // Protected API routes resolve the cookie to a user and tenant; callers never supply tenant identity themselves.
   async resolve(token?: string): Promise<Identity> {
     if (!token) throw new HttpException('Sign in to continue', 401);
     const [user] = await this.db.query<Identity>(`SELECT u.id,u.tenant_id,u.username,t.name AS brand FROM sessions s
@@ -54,5 +61,6 @@ export class Auth {
     if (!user) throw new HttpException('Session expired. Sign in again.', 401);
     return user;
   }
+  // Invalidate the saved session; the HTTP handler also clears the client cookie.
   async logout(token: string) { await this.db.query('DELETE FROM sessions WHERE token_hash=$1', [digest(token)]); }
 }

@@ -4,6 +4,7 @@ import path from 'node:path';
 
 const root='http://127.0.0.1:'+(process.env.PORT||'3000')+'/api';
 let cookie='';
+// Cookie-aware HTTP helper for the optional real batch runner; it preserves the login cookie between API calls.
 async function request(route:string,body?:unknown){
   const r=await fetch(root+route,{method:body===undefined?'GET':'POST',headers:{cookie,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
   const data=await r.json();if(!r.ok)throw new Error(route+' HTTP '+r.status+': '+(data.error||'request failed'));

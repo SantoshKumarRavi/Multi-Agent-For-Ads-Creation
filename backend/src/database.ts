@@ -7,10 +7,12 @@ import type { Config } from './config.js';
 export interface Sql {
   query<T = any>(sql: string, params?: any[]): Promise<T[]>;
 }
+// Database adapter instantiated during server startup; exposes one parameterized SQL/transaction API to services.
 export class Database implements Sql {
   private embedded?: PGlite;
   private pool?: pg.Pool;
   private tail: Promise<unknown> = Promise.resolve();
+  // Startup connects to PostgreSQL; the embedded PGlite path is reserved for isolated automated tests.
   async open(config: Config) {
     if (config.DATABASE_URL) {
       // Strip URI SSL overrides so TLS certificate verification stays enabled.
@@ -54,15 +56,18 @@ export class Database implements Sql {
       ['provider:huggingface', config.PROVIDER_VIDEO_SECONDS, config.PROVIDER_VIDEO_CREDITS]);
     return this;
   }
+  // Serialize embedded operations because the local test database has one in-process engine.
   private serial<T>(run: () => Promise<T>): Promise<T> {
     const next = this.tail.then(run, run);
     this.tail = next.catch(() => {});
     return next;
   }
+  // Shared parameterized-query interface used by all backend services.
   async query<T = any>(sql: string, params: any[] = []): Promise<T[]> {
     if (this.pool) return (await this.pool.query(sql, params)).rows;
     return this.serial(async () => (await this.embedded!.query<T>(sql, params)).rows);
   }
+  // Run multi-step updates atomically (especially job claims and budget reservations).
   async transaction<T>(run: (tx: Sql) => Promise<T>): Promise<T> {
     if (this.pool) {
       const client = await this.pool.connect();
@@ -78,5 +83,6 @@ export class Database implements Sql {
       query: async <R>(s: string, p: any[] = []) => (await tx.query<R>(s, p)).rows,
     })));
   }
+  // Graceful server/test shutdown closes whichever database connection was opened.
   async close() { await this.tail; await this.pool?.end(); await this.embedded?.close(); }
 }

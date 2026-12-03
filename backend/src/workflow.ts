@@ -11,10 +11,12 @@ import { AmbiguousCall, DownloadPending, ProviderBusy } from './calls.js';
 import { reportProgress } from './progress.js';
 
 const State = Annotation.Root({ tenant: Annotation<string>, batch: Annotation<string>, reel: Annotation<string> });
+// LangGraph orchestration instantiated by main.ts and invoked by Worker for batch, reel, retry, and redo jobs.
 export class Workflow {
   private batchGraph;
   private reelGraph;
   constructor(private db: Database, private config: Config, private agents: Agents, private budget: Budget, private media: Media) {
+    // Compile a batch-selection graph and a sequential reel-production graph for the worker to invoke.
     this.batchGraph = new StateGraph(State).addNode('planner', async s => { await this.plan(s.tenant,s.batch); return {}; })
       .addEdge(START,'planner').addEdge('planner',END).compile();
     this.reelGraph = new StateGraph(State)
@@ -24,8 +26,11 @@ export class Workflow {
       .addNode('assemble',async s => { await this.assemble(s.tenant,s.reel); return {}; })
       .addEdge(START,'director').addEdge('director','budget').addEdge('budget','make_and_critic').addEdge('make_and_critic','assemble').addEdge('assemble',END).compile();
   }
+  // Batch job entry point: select products and create the per-reel jobs.
   async batch(tenant: string,batch: string) { return this.batchGraph.invoke({tenant,batch,reel:''}); }
+  // Reel/redo job entry point: rerun the production graph, reusing already completed shot assets.
   async reel(tenant: string,batch: string,reel: string) { return this.reelGraph.invoke({tenant,batch,reel}); }
+  // Batch graph node: validate catalog size, ask Planner for five picks, and transactionally create reel jobs.
   private async plan(tenant: string,batch: string) {
     const [b] = await this.db.query('SELECT * FROM batches WHERE id=$1 AND tenant_id=$2',[batch,tenant]);
     if (!b) throw new Error('Batch not found');
@@ -44,10 +49,12 @@ export class Workflow {
       await tx.query("UPDATE batches SET status='running',error=NULL WHERE id=$1 AND tenant_id=$2",[batch,tenant]);
     });
   }
+  // Fetch product facts through a tenant-scoped join; used before directing and media work.
   private async product(tenant: string,reel: string) {
     const [r] = await this.db.query(`SELECT r.*,p.title,p.price,p.currency,p.image_url,p.facts FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id WHERE r.id=$1 AND r.tenant_id=$2`,[reel,tenant]);
     if (!r) throw new Error('Reel not found'); return r;
   }
+  // Director graph node: create exactly three initial shot rows, but skip if this graph was already run.
   private async direct(tenant: string,reel: string) {
     const shots = await this.db.query('SELECT id FROM shots WHERE tenant_id=$1 AND reel_id=$2',[tenant,reel]);
     if (shots.length) return;
@@ -58,6 +65,7 @@ export class Workflow {
       for (const [i,shot] of result.shots.entries()) await tx.query(`INSERT INTO shots(id,tenant_id,reel_id,ordinal,plan,decision) VALUES($1,$2,$3,$4,$5,'{}') ON CONFLICT(reel_id,ordinal,version) DO NOTHING`,[randomUUID(),tenant,reel,i+1,JSON.stringify(shot)]);
     });
   }
+  // Budget graph node: ask for per-shot recommendations and save them with a snapshot for audit/review.
   private async allocate(tenant: string,reel: string) {
     const shots = await this.currentShots(tenant,reel);
     if (shots.every(s => s.decision?.mode)) return;
@@ -68,9 +76,11 @@ export class Workflow {
       await this.db.query('UPDATE shots SET decision=$1 WHERE id=$2 AND tenant_id=$3',[JSON.stringify({...decision,estimated_video_seconds:decision.mode==='video'?this.config.I2V_MAX_SECONDS:0,estimated_app_credits:decision.mode==='video'?this.config.I2V_CREDITS_PER_CALL:0,budget_snapshot:budgetSnapshot,recorded_at:new Date().toISOString()}),shot.id,tenant]);
     }
   }
+  // Return only the latest version of each ordinal so redo replaces the active shot without deleting history.
   private async currentShots(tenant:string,reel:string) {
     return this.db.query(`SELECT DISTINCT ON (ordinal) * FROM shots WHERE tenant_id=$1 AND reel_id=$2 ORDER BY ordinal,version DESC`,[tenant,reel]);
   }
+  // Produce current shots: reuse completed assets, revise requested versions, generate/check/fallback, then compose.
   private async make(tenant:string,reel:string) {
     const p = await this.product(tenant,reel);
     const source = await this.media.source(tenant,reel,p);
@@ -114,6 +124,7 @@ export class Workflow {
       await reportProgress(this.db,tenant,shot.id,'complete','Shot complete. Waiting for final reel assembly.','complete');
     }
   }
+  // Final node: require all three current shot assets, join them, and save the finished reel metadata.
   private async assemble(tenant:string,reel:string) {
     const shots = await this.currentShots(tenant,reel);
     if (shots.length !== 3 || shots.some(s => !s.asset_id)) throw new Error('Three completed shots are required.');

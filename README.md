@@ -12,6 +12,8 @@ The project is configured against Supabase and has completed one real mock.shop 
 
 Requirements are Node.js 22 or newer and FFmpeg with `ffmpeg`, `ffprobe`, libx264 and libass on PATH. Run the following from the project root in PowerShell.
 
+For Windows FFmpeg installation, PATH setup, and verification steps, see [FFmpeg and FFprobe setup](docs/ffmpeg-setup.md).
+
 ```powershell
 npm run setup
 npm run doctor

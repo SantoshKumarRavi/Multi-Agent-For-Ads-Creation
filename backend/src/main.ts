@@ -60,6 +60,9 @@ class Api {
         return res.type('text/plain; version=0.0.4; charset=utf-8').send(await metricsText());
       }
       if (method === 'POST' && (route === '/register' || route === '/login')) {
+        if (route === '/register' && config.PUBLIC_REGISTRATION_ENABLED === 'false') {
+          throw new HttpException('Registration is closed. Sign in with a provisioned account.',403);
+        }
         const session = route === '/register'
           ? await (async () => { const p = registration.parse(body); return auth.register(p.username,p.password,p.brand || p.username); })()
           : await (async () => { const p = credentials.parse(body); return auth.login(p.username,p.password,req.ip || 'unknown'); })();

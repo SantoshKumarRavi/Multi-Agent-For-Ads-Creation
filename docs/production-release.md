@@ -6,6 +6,8 @@ Release from `codex/catalog-to-reels-feature-upgrades`, the head of PR #1. The V
 
 Vercel serves the Vite build and forwards `/api` requests to a long-running Docker backend over HTTPS. This preserves the browser's same-origin session and media routes. Run the existing Docker image with `PROCESS_ROLE=all` on a host that keeps the queue worker alive. Use the same feature commit for both components.
 
+For the supervised demo, `render.yaml` defines a single free Docker web service running the API and worker with concurrency 1. Select the feature branch when importing the Blueprint. Render's Free service can sleep when idle, pausing queue progress, so use an always-on service for unattended rendering. The frontend project is `catalog-to-reels` in the `santhosh1` Vercel workspace.
+
 ## Release steps
 
 1. Deploy the feature commit's Docker image to the chosen backend host. In its secret store, configure the PostgreSQL session-pooler URL, private media storage, agent provider, narration, and transcription settings from `backend/.env.example`. Set `HOST=0.0.0.0`, `WORKER_ENABLED=true`, and `FRONTEND_URL` to the Vercel production origin. Verify account limits before enabling cloud calls. Limit demo access before exposing provider-backed rendering publicly.
@@ -15,4 +17,4 @@ Vercel serves the Vite build and forwards `/api` requests to a long-running Dock
 
 ## Current status
 
-The local build and all 22 automated tests passed on the PR feature checkout. The Vercel CLI's saved login expired and the Chrome controller was unavailable. The backend host and production origin have not been established. No production release or URL was verified.
+The local build and all 22 automated tests passed on the PR feature checkout. Vercel CLI authentication was verified and a dedicated frontend project was created. The Render service has not been provisioned. No production release or URL was verified.

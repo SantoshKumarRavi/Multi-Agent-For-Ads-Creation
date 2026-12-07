@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Database } from './database.js';
 import type { Config } from './config.js';
+import { telemetryTracer, providerCalls, providerDuration, SpanStatusCode } from './telemetry.js';
+import { appLog } from './logger.js';
 
 // Marker errors guide Worker/Media decisions without relying on provider-specific message parsing.
 export class AmbiguousCall extends Error {}
@@ -22,32 +24,67 @@ export async function checked(response: Response) {
   }
   return response;
 }
-export type CallSpec = { tenant: string; key: string; provider: string; model: string; operation: string; inputUnits?: object; promptVersion?: string; safeRetry?: boolean };
+export type CallContext = { runId?: string; jobId?: string; batchId?: string; reelId?: string; shotId?: string; shotVersion?: number; graphNode?: string; agentName?: string; promptHash?: string };
+export type CallSpec = { tenant: string; key: string; provider: string; model: string; operation: string; inputUnits?: object; promptVersion?: string; safeRetry?: boolean; resumeSubmitted?: boolean; context?: CallContext };
 // Provider-call ledger instantiated once at startup and shared by every AI/media adapter.
 export class Calls {
   constructor(private db: Database, private config: Config, private sleep = delay) {}
   // All external AI/media API calls pass here for audit rows, stable idempotency keys, and bounded safe retries.
-  async run<T>(spec: CallSpec, perform: (attempt: number) => Promise<{ value: T; outputUnits?: object; requestId?: string }>): Promise<T> {
+  async run<T>(spec: CallSpec, perform: (attempt: number, context: {
+    requestId?: string; startedAt: number; saveRequestId: (requestId: string) => Promise<void>;
+  }) => Promise<{ value: T; outputUnits?: object; requestId?: string }>): Promise<T> {
+    const started=Date.now();
+    return telemetryTracer.startActiveSpan('provider.call',{attributes:{'provider.name':spec.provider,'gen_ai.operation.name':spec.operation,'gen_ai.request.model':spec.model,'app.run_id':spec.context?.runId||'','app.job_id':spec.context?.jobId||'','app.graph_node':spec.context?.graphNode||''}},async span=>{
+      let status='succeeded';
+      let errorType:string|undefined;
+      try { return await this.runCall(spec,perform,span.spanContext().traceId); }
+      catch(error) { status=error instanceof AmbiguousCall?'uncertain':error instanceof ProviderBusy?'waiting':'failed'; errorType=(error as Error)?.name||'UnknownError'; span.recordException(error as Error); if(status!=='waiting')span.setStatus({code:SpanStatusCode.ERROR,message:(error as Error).message}); throw error; }
+      finally {
+        const durationMs=Date.now()-started,labels={provider:spec.provider,operation:spec.operation,status};
+        providerCalls.inc(labels); providerDuration.observe({provider:spec.provider,operation:spec.operation},durationMs/1000); span.setAttribute('app.outcome',status);
+        appLog[status==='failed'||status==='uncertain'?'error':status==='waiting'?'warn':'info']('ai.provider_call.finished',{
+          provider:spec.provider,model:spec.model,operation:spec.operation,status,errorType,durationMs,promptVersion:spec.promptVersion||'unversioned',
+          ...spec.context,
+        });
+        span.end();
+      }
+    });
+  }
+  private async runCall<T>(spec: CallSpec, perform: (attempt: number, context: {
+    requestId?: string; startedAt: number; saveRequestId: (requestId: string) => Promise<void>;
+  }) => Promise<{ value: T; outputUnits?: object; requestId?: string }>, traceId: string): Promise<T> {
     for (let attempt = 1; attempt <= this.config.PROVIDER_MAX_ATTEMPTS; attempt++) {
       const key = spec.tenant + ':' + spec.key + ':' + attempt;
-      const id = randomUUID();
-      const [inserted] = await this.db.query(`INSERT INTO ai_calls(id,tenant_id,call_key,provider,model,operation,prompt_version,status,attempt,input_units,cost_usd,cost_source)
-        VALUES($1,$2,$3,$4,$5,$6,$7,'started',$8,$9,$10,$11) ON CONFLICT(call_key) DO NOTHING RETURNING id`,
-        [id,spec.tenant,key,spec.provider,spec.model,spec.operation,spec.promptVersion || 'v1',attempt,JSON.stringify(spec.inputUnits || {}),null,'unavailable']);
+      let id = randomUUID();
+      let requestId: string | undefined;
+      let startedAt = Date.now();
+      const c=spec.context||{};
+      const [inserted] = await this.db.query(`INSERT INTO ai_calls(id,tenant_id,call_key,provider,model,operation,prompt_version,status,attempt,input_units,cost_usd,cost_source,trace_id,run_id,job_id,batch_id,reel_id,shot_id,shot_version,graph_node,agent_name,prompt_hash)
+        VALUES($1,$2,$3,$4,$5,$6,$7,'started',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) ON CONFLICT(call_key) DO NOTHING RETURNING id`,
+        [id,spec.tenant,key,spec.provider,spec.model,spec.operation,spec.promptVersion || 'unversioned',attempt,JSON.stringify(spec.inputUnits || {}),null,'unavailable',traceId,c.runId||null,c.jobId||null,c.batchId||null,c.reelId||null,c.shotId||null,c.shotVersion??null,c.graphNode||null,c.agentName||null,c.promptHash||null]);
       if (!inserted) {
         const [old] = await this.db.query('SELECT * FROM ai_calls WHERE call_key=$1', [key]);
         if (old.status === 'succeeded') return old.response as T;
         if (old.status === 'retryable') continue;
         if (old.status === 'failed') throw new Error(old.error || 'Previous provider failure');
-        throw new AmbiguousCall('Provider outcome needs reconciliation for ' + spec.operation + '. Existing call will be preserved.');
+        if (!spec.resumeSubmitted || old.status !== 'started' || !old.request_id) {
+          throw new AmbiguousCall('Provider outcome needs reconciliation for ' + spec.operation + '. Existing call will be preserved.');
+        }
+        id = old.id;
+        requestId = old.request_id;
+        startedAt = new Date(old.created_at).getTime();
       }
       const start = Date.now();
       try {
-        const result = await perform(attempt);
+        const result = await perform(attempt, { requestId, startedAt, saveRequestId: async value => {
+          await this.db.query('UPDATE ai_calls SET request_id=$1 WHERE id=$2',[value,id]);
+          requestId = value;
+        } });
         await this.db.query(`UPDATE ai_calls SET status='succeeded',duration_ms=$1,response=$2,output_units=$3,request_id=$4 WHERE id=$5`,
           [Date.now()-start,JSON.stringify(result.value),JSON.stringify(result.outputUnits || {}),result.requestId || null,id]);
         return result.value;
       } catch (error) {
+        if (spec.resumeSubmitted && requestId && (error instanceof ProviderBusy || error instanceof DownloadPending)) throw error;
         let e = error instanceof Error ? error : new Error(String((error as any)?.message || JSON.stringify(error)));
         if (/exceeded your free ZeroGPU quota/i.test(e.message)) e = new ProviderError('Hugging Face rejected generation because its ZeroGPU quota is exhausted. Wait for the provider quota reset.',429,61000);
         // LangChain and Gradio may surface HTTP status through their SDK error objects.

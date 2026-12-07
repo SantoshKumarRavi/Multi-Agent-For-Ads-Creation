@@ -19,12 +19,23 @@ import { Workflow } from './workflow.js';
 import { Worker } from './worker.js';
 import { providerQuotas } from './quotas.js';
 import { reportProgress } from './progress.js';
+import { modelLibrary, modelSelections } from './models.js';
+import { videoModelSchema, videoOptions } from './video-models.js';
+import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
+import { MemorySaver } from '@langchain/langgraph';
+import { initializeTelemetry, initializeMetrics, metricsText, shutdownTelemetry, httpRequests, httpDuration } from './telemetry.js';
+import { appLog, withLogContext } from './logger.js';
 
 // Bootstrap the process: load config, connect data, wire services, reconcile persisted state, then create the worker.
 const config = loadConfig();
+await initializeTelemetry(config);
+initializeMetrics();
+const models = modelLibrary(config);
 const db = await new Database().open(config);
+const checkpointer = db.getNativePool() ? new PostgresSaver(db.getNativePool()!,undefined,{schema:'grapes'}) : new MemorySaver();
+if(checkpointer instanceof PostgresSaver) await checkpointer.setup();
 const auth = new Auth(db,config), catalog = new Catalog(db), budget = new Budget(db,config), calls = new Calls(db,config);
-const agents = new Agents(config,calls), media = new Media(config,db,calls,budget,agents), graph = new Workflow(db,config,agents,budget,media);
+const agents = new Agents(config,calls), media = new Media(config,db,calls,budget,agents), graph = new Workflow(db,config,agents,budget,media,checkpointer);
 await budget.reconcileRejectedReservations();
 await media.migrateExistingAssets();
 const worker = new Worker(db,config,graph);
@@ -43,6 +54,11 @@ class Api {
       const send = (data: unknown) => res.json(data);
       // Health and login/register are the only routes handled before resolving an existing authenticated session.
       if (method === 'GET' && route === '/health') return send({ok:true, readiness:readiness(config)});
+      if (method === 'GET' && route === '/metrics') {
+        const token=req.get('authorization')?.replace(/^Bearer\s+/i,'');
+        if(config.NODE_ENV==='production'&&(!config.METRICS_TOKEN||token!==config.METRICS_TOKEN))return res.status(404).end();
+        return res.type('text/plain; version=0.0.4; charset=utf-8').send(await metricsText());
+      }
       if (method === 'POST' && (route === '/register' || route === '/login')) {
         const session = route === '/register'
           ? await (async () => { const p = registration.parse(body); return auth.register(p.username,p.password,p.brand || p.username); })()
@@ -56,8 +72,20 @@ class Api {
         if (origin && origin !== config.FRONTEND_URL && origin !== `${req.protocol}://${req.get('host')}`) throw new HttpException('Origin is not allowed',403);
       }
       if (method === 'POST' && route === '/logout') { await auth.logout(req.cookies.grapes_session); res.clearCookie('grapes_session',{path:'/'}); return send({ok:true}); }
-      if (method === 'GET' && route === '/me') return send({...user,canManageBudget:true});
+      const canManageBudget = ['development', 'test'].includes(config.NODE_ENV);
+      if (method === 'GET' && route === '/workflow') return send(graph.topology());
+      if (method === 'GET' && route === '/models') return send({
+        ...await models.list(),
+        videoOptions: videoOptions(config,readiness(config).canGenerateVideo),
+        media: {
+          video: config.HF_SPACE_ID || 'Source photo motion',
+          narration: config.TTS_PROVIDER === 'piper' ? 'Piper' : config.ELEVENLABS_MODEL_ID,
+          captions: config.GROQ_WHISPER_MODEL,
+        },
+      });
+      if (method === 'GET' && route === '/me') return send({...user,canManageBudget});
       if (method === 'POST' && route === '/budget/limits') {
+        if (!canManageBudget) throw new HttpException('Budget limits are managed by the operator',403);
         const p=z.object({scope:z.enum(['shared','brand']),seconds:z.number().finite().min(0).max(1000000),credits:z.number().int().min(0).max(1000000)}).parse(body);
         try { await budget.updateLimits(user.tenant_id,p.scope,p.seconds,p.credits); }
         catch(e) { throw new HttpException((e as Error).message,409); }
@@ -72,7 +100,7 @@ class Api {
         const jobs = await db.query(`SELECT j.id,j.batch_id,j.reel_id,j.kind,
           CASE WHEN j.status='needs_person' AND EXISTS(SELECT 1 FROM reels r WHERE r.id=j.reel_id AND r.tenant_id=j.tenant_id AND r.status='complete') THEN 'superseded' ELSE j.status END AS status,
           j.attempts,j.error FROM jobs j WHERE j.tenant_id=$1 ORDER BY j.created_at DESC`,[user.tenant_id]);
-        const logs = await db.query('SELECT provider,model,operation,status,attempt,input_units,output_units,duration_ms,cost_usd,cost_source,error,created_at FROM ai_calls WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50',[user.tenant_id]);
+        const logs = await db.query('SELECT provider,model,operation,status,attempt,input_units,output_units,duration_ms,cost_usd,cost_source,error,created_at,trace_id,run_id,job_id,batch_id,reel_id,shot_id,shot_version,graph_node,agent_name,prompt_version,prompt_hash FROM ai_calls WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100',[user.tenant_id]);
         for (const batch of batches) {
           const batchReels = reels.filter(r => r.batch_id === batch.id);
           const finished = batchReels.filter(r => r.status === 'complete');
@@ -85,6 +113,15 @@ class Api {
       // Import/catalog routes call Catalog and always scope database reads to the authenticated tenant.
       if (method === 'POST' && route === '/catalog/mock') return send(await catalog.mock(user.tenant_id,'default'));
       if (method === 'POST' && route === '/catalog/csv') { const p=z.object({csv:z.string().max(2000000),name:z.string().min(1).max(100)}).parse(body); return send(await catalog.csv(user.tenant_id,p.csv,p.name)); }
+      if (method === 'POST' && route === '/catalog/product') {
+        const p = z.object({ catalogId:idSchema.optional(), name:z.string().trim().min(1).max(100),
+          title:z.string().trim().min(1).max(200), price:z.number().finite().min(0).max(999999999),
+          currency:z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/), image_url:z.string().max(2048),
+          description:z.string().trim().max(4000).default(''),
+        }).parse(body);
+        const { catalogId, name, ...product } = p;
+        return send(await catalog.addProduct(user.tenant_id,name,product,catalogId));
+      }
       if (method === 'GET' && /^\/catalog\/[^/]+\/products$/.test(route)) {
         const id=idSchema.parse(route.split('/')[2]); return send(await db.query('SELECT id,title,price,currency,image_url,facts FROM products WHERE tenant_id=$1 AND catalog_id=$2',[user.tenant_id,id]));
       }
@@ -99,7 +136,7 @@ class Api {
           WHERE res.tenant_id=$1 AND EXISTS(SELECT 1 FROM shots s WHERE s.tenant_id=res.tenant_id AND s.reel_id=$2 AND res.id LIKE s.id || ':i2v:%') ORDER BY res.id`,[user.tenant_id,reelId]);
         const events=await db.query(`SELECT e.reservation_id,e.outcome,e.reason,e.details,e.created_at FROM budget_events e
           WHERE e.tenant_id=$1 AND EXISTS(SELECT 1 FROM shots s WHERE s.tenant_id=e.tenant_id AND s.reel_id=$2 AND e.reservation_id LIKE s.id || ':i2v:%') ORDER BY e.created_at`,[user.tenant_id,reelId]);
-        const calls=await db.query(`SELECT c.call_key,c.provider,c.model,c.operation,c.status,c.attempt,c.input_units,c.output_units,c.duration_ms,c.cost_usd,c.cost_source,c.error,c.created_at FROM ai_calls c
+        const calls=await db.query(`SELECT c.call_key,c.provider,c.model,c.operation,c.status,c.attempt,c.input_units,c.output_units,c.duration_ms,c.cost_usd,c.cost_source,c.error,c.created_at,c.trace_id,c.run_id,c.job_id,c.batch_id,c.reel_id,c.shot_id,c.shot_version,c.graph_node,c.agent_name,c.prompt_version,c.prompt_hash FROM ai_calls c
           WHERE c.tenant_id=$1 AND (c.call_key LIKE $1 || ':' || $2 || ':%' OR c.call_key LIKE $1 || ':' || $3 || ':planner:%'
           OR EXISTS(SELECT 1 FROM shots s WHERE s.tenant_id=c.tenant_id AND s.reel_id=$2 AND c.call_key LIKE $1 || ':' || s.id || ':%')) ORDER BY c.created_at`,[user.tenant_id,reelId,reel.batch_id]);
         const [source]=await db.query("SELECT id FROM assets WHERE tenant_id=$1 AND reel_id=$2 AND kind='source' ORDER BY created_at DESC LIMIT 1",[user.tenant_id,reelId]);
@@ -123,15 +160,37 @@ class Api {
       // Batch creation is intentionally fast: persist an idempotent batch and queue job; worker performs slow work later.
       if (method === 'POST' && route === '/batches') {
         if (!readiness(config).canRender) throw new HttpException('Cloud calls are paused or provider settings are missing. Check /api/health before starting a batch.',409);
-        const p=z.object({catalogId:z.string().uuid(),idempotencyKey:z.string().uuid()}).parse(body);
+        const p=z.object({catalogId:z.string().uuid(),idempotencyKey:z.string().uuid(),models:modelSelections.optional(),
+          videoModel:videoModelSchema.optional(),
+          productIds:z.array(idSchema).min(1).max(5).refine(ids => new Set(ids).size === ids.length).optional(),
+        }).parse(body);
+        const [prior] = await db.query('SELECT * FROM batches WHERE tenant_id=$1 AND idempotency_key=$2',[user.tenant_id,p.idempotencyKey]);
+        if (prior) {
+          if (prior.catalog_id !== p.catalogId) throw new HttpException('Idempotency key already belongs to another catalog',409);
+          return send(prior);
+        }
+        if (p.videoModel && !videoOptions(config,readiness(config).canGenerateVideo).some(option => option.id === p.videoModel)) {
+          throw new HttpException('The selected video model is unavailable',400);
+        }
+        const selected = await models.validate(p.models ?? {});
         const result = await db.transaction(async tx => {
-          const [cat]=await tx.query('SELECT id FROM catalogs WHERE id=$1 AND tenant_id=$2',[p.catalogId,user.tenant_id]);
+          const [cat]=await tx.query(`SELECT c.id, (SELECT count(*)::int FROM products p
+            WHERE p.catalog_id=c.id AND p.tenant_id=c.tenant_id) AS product_count
+            FROM catalogs c WHERE c.id=$1 AND c.tenant_id=$2`,[p.catalogId,user.tenant_id]);
           if(!cat) throw new HttpException('Catalog not found',404);
-          const [same]=await tx.query('SELECT * FROM batches WHERE tenant_id=$1 AND (idempotency_key=$2 OR catalog_id=$3)',[user.tenant_id,p.idempotencyKey,p.catalogId]);
-          if(same) { if (same.catalog_id !== p.catalogId) throw new HttpException('Idempotency key already belongs to another catalog',409); return same; }
+          if (p.productIds) {
+            const [match] = await tx.query(`SELECT count(*)::int AS total FROM products
+              WHERE tenant_id=$1 AND catalog_id=$2 AND id=ANY($3::text[])`,[user.tenant_id,p.catalogId,p.productIds]);
+            if (match.total !== p.productIds.length) throw new HttpException('Choose products from the selected catalog',400);
+          } else if (cat.product_count < 5) throw new HttpException('Choose products manually or add at least five products for automatic selection',400);
           const id=randomUUID();
-          const [created]=await tx.query(`INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING *`,[id,user.tenant_id,p.catalogId,p.idempotencyKey]);
-          if (!created) return (await tx.query('SELECT * FROM batches WHERE tenant_id=$1 AND (idempotency_key=$2 OR catalog_id=$3)',[user.tenant_id,p.idempotencyKey,p.catalogId]))[0];
+          const [created]=await tx.query(`INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key,model_selections,product_ids,video_model)
+            VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (tenant_id,idempotency_key) DO NOTHING RETURNING *`,[id,user.tenant_id,p.catalogId,p.idempotencyKey,JSON.stringify(selected),p.productIds ? JSON.stringify(p.productIds) : null,p.videoModel ?? null]);
+          if (!created) {
+            const [existing] = await tx.query('SELECT * FROM batches WHERE tenant_id=$1 AND idempotency_key=$2',[user.tenant_id,p.idempotencyKey]);
+            if (existing.catalog_id !== p.catalogId) throw new HttpException('Idempotency key already belongs to another catalog',409);
+            return existing;
+          }
           await tx.query('INSERT INTO jobs(id,tenant_id,batch_id,kind) VALUES($1,$2,$3,$4)',[randomUUID(),user.tenant_id,id,'batch']);
           return created;
         });
@@ -186,8 +245,8 @@ class Api {
           const [event]=await tx.query(`INSERT INTO review_events(id,tenant_id,reel_id,shot_id,user_id,action,comment,idempotency_key) VALUES($1,$2,$3,$4,$5,'fresh_generation',$6,$7) ON CONFLICT(tenant_id,idempotency_key) DO NOTHING RETURNING id`,[randomUUID(),user.tenant_id,shot.reel_id,shot.id,user.id,p.comment,p.idempotencyKey]);
           if(!event) return null;
           const newId=randomUUID();
-          await tx.query('INSERT INTO shots(id,tenant_id,reel_id,ordinal,version,plan,decision,comment,status,progress) VALUES($1,$2,$3,$4,$5,$6,$7,$8,\'queued\',$9)',[newId,user.tenant_id,shot.reel_id,shot.ordinal,shot.version+1,JSON.stringify(shot.plan),JSON.stringify({...shot.decision,fresh_generation:true}),p.comment,JSON.stringify({stage:'queued',message:'Waiting to retry this shot with a new Hugging Face generation.',state:'queued',updated_at:new Date().toISOString()})]);
-          await tx.query("INSERT INTO shot_events(tenant_id,shot_id,stage,state,message) VALUES($1,$2,'queued','queued','Waiting to retry this shot with a new Hugging Face generation.')",[user.tenant_id,newId]);
+          await tx.query('INSERT INTO shots(id,tenant_id,reel_id,ordinal,version,plan,decision,comment,status,progress) VALUES($1,$2,$3,$4,$5,$6,$7,$8,\'queued\',$9)',[newId,user.tenant_id,shot.reel_id,shot.ordinal,shot.version+1,JSON.stringify(shot.plan),JSON.stringify({...shot.decision,fresh_generation:true}),p.comment,JSON.stringify({stage:'queued',message:'Waiting to retry this shot with a new video generation.',state:'queued',updated_at:new Date().toISOString()})]);
+          await tx.query("INSERT INTO shot_events(tenant_id,shot_id,stage,state,message) VALUES($1,$2,'queued','queued','Waiting to retry this shot with a new video generation.')",[user.tenant_id,newId]);
           await tx.query("UPDATE reels SET status='queued',error=NULL WHERE id=$1 AND tenant_id=$2",[shot.reel_id,user.tenant_id]);
           await tx.query("UPDATE batches SET status='running',error=NULL WHERE id=$1 AND tenant_id=$2",[reel.batch_id,user.tenant_id]);
           await tx.query('INSERT INTO jobs(id,tenant_id,batch_id,reel_id,shot_id,kind) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),user.tenant_id,reel.batch_id,shot.reel_id,newId,'redo']);
@@ -212,20 +271,42 @@ class Api {
     } catch (e) {
       if (e instanceof ZodError) return res.status(400).json({error:e.issues.map(i=>`${i.path.join('.')}: ${i.message}`).join('; ')});
       if (e instanceof HttpException) return res.status(e.getStatus()).json({error:e.message});
-      console.error('Request failed:',(e as Error).message); return res.status(500).json({error:'Request failed. Check the server log.'});
+      appLog.error('http.request.failed',{errorType:(e as Error)?.name||'UnknownError'}); return res.status(500).json({error:'Request failed. Check the server log.'});
     }
   }
 }
 @Module({controllers:[Api]}) class AppModule {}
 // Configure Nest/Express middleware, same-origin browser access, built frontend serving, local bind, and worker start.
-const app=await NestFactory.create(AppModule,{bodyParser:false});
-app.use(express.json({limit:'3mb'})); app.use(cookieParser());
-app.enableCors({origin:config.FRONTEND_URL,credentials:true});
-const frontend=path.resolve('../frontend/dist');
-if (existsSync(frontend)) { app.use(express.static(frontend)); app.use((req:Request,res:Response,next:express.NextFunction) => req.method==='GET' && !req.path.startsWith('/api') ? res.sendFile(path.join(frontend,'index.html')) : next()); }
-await app.listen(config.PORT,'127.0.0.1'); worker.start();
-console.log(`Catalog to Reels running at http://127.0.0.1:${config.PORT}`);
+async function startWeb() {
+  const app=await NestFactory.create(AppModule,{bodyParser:false});
+  app.use(express.json({limit:'3mb'})); app.use(cookieParser());
+  app.use((req:Request,res:Response,next:express.NextFunction)=>{
+    const started=Date.now(),route=req.path.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,':id').replace(/\?.*$/,'');
+    const requestId=randomUUID();
+    res.setHeader('x-request-id',requestId);
+    withLogContext({requestId},()=>{
+      res.on('finish',()=>{
+        const durationMs=Date.now()-started;
+        httpRequests.inc({method:req.method,route,status:String(res.statusCode)});httpDuration.observe({method:req.method,route},durationMs/1000);
+        appLog.info('http.request.completed',{httpMethod:req.method,httpRoute:route,httpStatus:res.statusCode,durationMs});
+      });
+      next();
+    });
+  });
+  app.enableCors({origin:config.FRONTEND_URL,credentials:true});
+  const frontend=path.resolve('../frontend/dist');
+  if (existsSync(frontend)) {
+    app.use(express.static(frontend));
+    app.use((req:Request,res:Response,next:express.NextFunction) => req.method==='GET' && !req.path.startsWith('/api')
+      ? res.sendFile(path.join(frontend,'index.html')) : next());
+  }
+  await app.listen(config.PORT,config.HOST);
+  appLog.info('http.server.started',{host:config.HOST,port:config.PORT,processRole:config.PROCESS_ROLE});
+  return app;
+}
+const app = config.PROCESS_ROLE === 'worker' ? undefined : await startWeb();
+if (config.PROCESS_ROLE !== 'web') worker.start();
 // Graceful shutdown halts queue polling before closing HTTP and database resources.
-async function close() { worker.stop(); await app.close(); await db.close(); }
+async function close() { worker.stop(); await app?.close(); await db.close(); await shutdownTelemetry(); }
 process.on('SIGINT',()=>void close().then(()=>process.exit(0)));
 process.on('SIGTERM',()=>void close().then(()=>process.exit(0)));

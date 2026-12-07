@@ -9,11 +9,19 @@ import { Client, handle_file } from '@gradio/client';
 import { download } from './network.js';
 import { checked, AmbiguousCall, BeforeSubmissionError, DownloadPending, ProviderBusy, ProviderError, delay, type Calls } from './calls.js';
 import { reportProgress } from './progress.js';
+import type { CallContext } from './calls.js';
 import { Storage } from './storage.js';
 import type { Config } from './config.js';
 import type { Database } from './database.js';
 import type { Budget } from './budget.js';
 import type { Agents } from './agents.js';
+import { providerQuotas, quotaIsExhausted } from './quotas.js';
+import { falModel, falVideo, type VideoModel } from './video-models.js';
+import { productMotionPrompt } from './prompts.js';
+
+class VideoQuotaExhausted extends ProviderError {
+  constructor() { super('Hugging Face reports no available ZeroGPU capacity. Using motion from the original photo.', 409); }
+}
 
 // Promise-based FFmpeg/FFprobe runner; argument arrays avoid shell interpolation of paths and user content.
 const run = promisify(execFile);
@@ -116,23 +124,38 @@ export class Media {
   }
   // Reserve budget, submit the original image to Gradio, record the provider call, then download its clip.
   // Unknown post-submission outcomes are handled conservatively to avoid silently duplicating generations.
-  async genuine(tenant: string, reel: string, shot: any, source: string, retry: number) {
+  async genuine(tenant: string, reel: string, shot: any, source: string, retry: number, videoModel: VideoModel = 'huggingface',context?:CallContext) {
     const reservation = `${shot.id}:i2v:${retry}`;
     await reportProgress(this.db,tenant,shot.id,'budget','Checking available video budget and provider capacity.');
-    const reserved = await this.budget.reserve(tenant,reservation);
+    const fal = falModel(videoModel);
+    const seconds = fal?.seconds ?? this.c.I2V_MAX_SECONDS;
+    const reserved = await this.budget.reserve(tenant,reservation,seconds);
     if (!reserved) {
       const [previous]=await this.db.query('SELECT status FROM reservations WHERE id=$1 AND tenant_id=$2',[reservation,tenant]);
       if(previous?.status==='released') throw new AmbiguousCall('This attempt was rejected and its reservation was released. Start a fresh generation to try again.');
       const limits = await this.budget.snapshot(tenant);
-      const insufficient=limits.some(b=>b.remaining_seconds<this.c.I2V_MAX_SECONDS || b.remaining_credits<this.c.I2V_CREDITS_PER_CALL);
+      const insufficient=limits.some(b=>b.remaining_seconds<seconds || b.remaining_credits<this.c.I2V_CREDITS_PER_CALL);
       if(insufficient && limits.every(b=>Number(b.seconds_reserved)===0)) throw new Error('Insufficient available application video budget. Using cheap motion.');
-      throw new ProviderBusy('Waiting for a Hugging Face generation slot. This shot stays queued and will retry automatically.');
+      throw new ProviderBusy('Waiting for a video generation slot. This shot stays queued and will retry automatically.');
     }
     const output = path.join(await this.folder(tenant,reel),`${shot.id}-i2v-${retry}.mp4`);
+    const prompt = productMotionPrompt(shot.plan.visual, shot.decision?.fresh_generation ? shot.comment : undefined);
+    const promptHash=createHash('sha256').update(prompt).digest('hex');
     const slotHeartbeat=setInterval(()=>{void this.budget.keepProviderSlot(reservation).catch(()=>{});},15000);
     try {
-      const result = await this.calls.run({ tenant, key: reservation, provider: 'huggingface', model: this.c.HF_SPACE_ID,
-        operation:'image_to_video', inputUnits:{video_seconds_upper_bound:this.c.I2V_MAX_SECONDS,credits_upper_bound:this.c.I2V_CREDITS_PER_CALL} }, async () => {
+      const result = await this.calls.run({ tenant, key: reservation, provider: fal ? 'fal' : 'huggingface', model: fal?.endpoint ?? this.c.HF_SPACE_ID,
+        operation:'image_to_video', resumeSubmitted: !!fal,
+        inputUnits:{video_seconds_upper_bound:seconds,credits_upper_bound:this.c.I2V_CREDITS_PER_CALL},promptVersion:`sha256:${promptHash.slice(0,16)}`,context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'image_to_video',agentName:'video_prompt',promptHash} }, async (_attempt, context) => {
+        if (fal && (videoModel === 'kling' || videoModel === 'veo')) {
+          await reportProgress(this.db,tenant,shot.id,'generation',`Checking ${fal.label} video generation.`);
+          const request = await falVideo(this.c,videoModel,source,prompt,context);
+          return { value: { url: request.url, path: output, provider: fal.endpoint, source_image: source },
+            requestId: request.requestId, outputUnits: { video_seconds_upper_bound: seconds } };
+        }
+        if (this.c.HF_TOKEN) {
+          const [quota] = await providerQuotas(this.db,this.c,true);
+          if (quotaIsExhausted(quota)) throw new VideoQuotaExhausted();
+        }
         await reportProgress(this.db,tenant,shot.id,'connecting','Connecting to Hugging Face before submitting generation.');
         let client:Client;
         try {
@@ -142,9 +165,7 @@ export class Media {
         }
         const bytes = await readFile(source);
         const image = handle_file(new Blob([bytes], {type:'image/jpeg'}));
-        const direction=shot.decision?.fresh_generation&&shot.comment?` User direction: ${shot.comment}.`:'';
-        const motion=`Create a polished, visually engaging product commercial using the supplied photograph as the exact product reference. Keep the whole product visible at a consistent size throughout the shot. Do not zoom in or out, push in, pull back, crop, or simulate motion with a two-dimensional pan and zoom. Instead, create clear, smooth, physically plausible three-dimensional motion suited to this product: use a gentle camera arc at a constant distance to reveal depth and parallax, or rotate the product slightly on its vertical axis and return it toward its original orientation. Use a subtle moving studio light or reflection to reveal the existing material and shape. Keep the motion continuous and stable, with no abrupt cuts, jitter or deformation. Preserve the product's exact identity, silhouette, proportions, colour, logos, lettering and visible details. Do not invent features, markings or product claims. These motion and identity instructions take priority over any conflicting camera push, zoom or crop in the saved shot plan or user direction.`;
-        const substitute = (v: any): any => v === '$image' ? image : v === '$prompt' ? `Shot plan: ${shot.plan.visual}.${direction} ${motion}` : v === '$seed' ? Math.floor(Math.random()*2147483647) : Array.isArray(v) ? v.map(substitute) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k,x]) => [k,substitute(x)])) : v;
+        const substitute = (v: any): any => v === '$image' ? image : v === '$prompt' ? prompt : v === '$seed' ? Math.floor(Math.random()*2147483647) : Array.isArray(v) ? v.map(substitute) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k,x]) => [k,substitute(x)])) : v;
         const data = substitute(JSON.parse(this.c.HF_INPUT_TEMPLATE));
         await reportProgress(this.db,tenant,shot.id,'generation','Submitting the original product photo for Hugging Face generation.');
         const started=Date.now();
@@ -169,18 +190,18 @@ export class Media {
         await this.downloadGenerated(tenant,shot.id,result.url,result.path);
       }
       if (this.storage.enabled) {
-        const [saved]=await this.db.query("SELECT id FROM assets WHERE tenant_id=$1 AND shot_id=$2 AND kind='generated' LIMIT 1",[tenant,shot.id]);
-        if (!saved) await this.asset(tenant,reel,shot.id,'generated',result.path);
+        const [saved] = await this.db.query(`SELECT id FROM assets WHERE tenant_id=$1
+          AND shot_id=$2 AND kind='generated' AND metadata->>'reservation'=$3 LIMIT 1`,[tenant,shot.id,reservation]);
+        const asset = saved?.id ?? await this.asset(tenant,reel,shot.id,'generated',result.path,{ reservation });
         await this.db.query(`UPDATE ai_calls c SET response=jsonb_set(jsonb_set(c.response,'{path}',to_jsonb(a.path),true),'{source_image}',to_jsonb(src.path),true)
           FROM assets a JOIN assets src ON src.tenant_id=a.tenant_id AND src.reel_id=a.reel_id AND src.kind='source'
-          WHERE a.tenant_id=$1 AND a.shot_id=$2 AND a.kind='generated'
-          AND c.tenant_id=$1 AND c.operation='image_to_video' AND c.response IS NOT NULL
-          AND c.call_key LIKE $1 || ':' || $2 || ':i2v:%'`,[tenant,shot.id]);
+          WHERE a.tenant_id=$1 AND a.id=$2 AND c.tenant_id=$1 AND c.operation='image_to_video' AND c.response IS NOT NULL
+          AND c.call_key LIKE $1 || ':' || $3 || ':%'`,[tenant,asset,reservation]);
       }
       return result.path;
     } catch (error) {
       // Gradio submission can succeed before an error or disconnect. Hold or consume the reservation conservatively.
-      if (!(error instanceof AmbiguousCall)) await this.budget.settle(reservation,error instanceof BeforeSubmissionError || (error instanceof ProviderError && error.status===429));
+      if (!(error instanceof AmbiguousCall || (fal && (error instanceof ProviderBusy || error instanceof DownloadPending)))) await this.budget.settle(reservation,error instanceof VideoQuotaExhausted || error instanceof BeforeSubmissionError || (error instanceof ProviderError && error.status===429));
       throw error;
     } finally { clearInterval(slotHeartbeat); }
   }
@@ -201,7 +222,7 @@ export class Media {
     throw new DownloadPending('Video generation finished, but its download failed after three attempts. Retry resumes the saved download.');
   }
   // Sample three video frames and compare them, with the source photo, through the Critic agent.
-  async critic(tenant: string, reel: string, shot: any, product: any, source: string, video: string, attempt: number) {
+  async critic(tenant: string, reel: string, shot: any, product: any, source: string, video: string, attempt: number, model?: string,context?:CallContext) {
     const dir = await this.folder(tenant,reel);
     const frames: Buffer[] = [await readFile(source)];
     const probe=await run(this.c.FFPROBE_PATH,['-v','error','-show_entries','format=duration','-of','json',video],{timeout:30000});
@@ -212,10 +233,10 @@ export class Media {
       await run(this.c.FFMPEG_PATH,['-y','-ss',String(duration*(i+1)/4),'-i',video,'-frames:v','1','-vf','scale=640:-2',file],{timeout:60000,maxBuffer:1024*1024});
       frames.push(await readFile(file));
     }
-    return this.agents.critic(tenant,`${shot.id}:critic:${attempt}`,{title:product.title},frames);
+    return this.agents.critic(tenant,`${shot.id}:critic:${attempt}`,{title:product.title},frames,model,{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'critic'});
   }
   // Generate narration with Piper or ElevenLabs, then get Groq Whisper word timings for captions.
-  async voice(tenant: string, reel: string, shot: any) {
+  async voice(tenant: string, reel: string, shot: any,context?:CallContext) {
     await reportProgress(this.db,tenant,shot.id,'voice','Creating the voice-over for this shot.');
     const dir = await this.folder(tenant,reel); const audio = path.join(dir,`${shot.id}-voice.wav`);
     const transcript = path.join(dir,`${shot.id}-words.json`);
@@ -229,7 +250,7 @@ export class Media {
         process.stdin.end(shot.plan.voiceOver);
       });
     } else {
-      const encoded = await this.calls.run({tenant,key:`${shot.id}:tts`,provider:'elevenlabs',model:this.c.ELEVENLABS_MODEL_ID,operation:'text_to_speech',inputUnits:{characters:shot.plan.voiceOver.length}},async()=>{
+      const encoded = await this.calls.run({tenant,key:`${shot.id}:tts`,provider:'elevenlabs',model:this.c.ELEVENLABS_MODEL_ID,operation:'text_to_speech',inputUnits:{characters:shot.plan.voiceOver.length},context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'voice'}},async()=>{
         const r = await checked(await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.c.ELEVENLABS_VOICE_ID)}`,{method:'POST',headers:{'xi-api-key':this.c.ELEVENLABS_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({text:shot.plan.voiceOver,model_id:this.c.ELEVENLABS_MODEL_ID}),signal:AbortSignal.timeout(60000)}));
         return {value:Buffer.from(await r.arrayBuffer()).toString('base64')};
       });
@@ -237,7 +258,7 @@ export class Media {
       await run(this.c.FFMPEG_PATH,['-y','-i',mp3,'-ac','1','-ar','44100',audio],{timeout:60000,maxBuffer:1024*1024});
     }
     await reportProgress(this.db,tenant,shot.id,'captions','Aligning spoken words with captions using Groq.');
-    const words = await this.calls.run({tenant,key:`${shot.id}:whisper`,provider:'groq',model:this.c.GROQ_WHISPER_MODEL,operation:'transcription',inputUnits:{audio_bytes:(await readFile(audio)).length}},async()=>{
+    const words = await this.calls.run({tenant,key:`${shot.id}:whisper`,provider:'groq',model:this.c.GROQ_WHISPER_MODEL,operation:'transcription',inputUnits:{audio_bytes:(await readFile(audio)).length},context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'transcription'}},async()=>{
       const form = new FormData(); form.append('file',new Blob([await readFile(audio)],{type:'audio/wav'}),'voice.wav');
       form.append('model',this.c.GROQ_WHISPER_MODEL); form.append('response_format','verbose_json'); form.append('timestamp_granularities[]','word');
       const r = await checked(await fetch('https://api.groq.com/openai/v1/audio/transcriptions',{method:'POST',headers:{Authorization:`Bearer ${this.c.GROQ_API_KEY}`},body:form,signal:AbortSignal.timeout(60000)}));
@@ -247,27 +268,36 @@ export class Media {
     await writeFile(transcript,JSON.stringify(words)); return {audio,words};
   }
   // Add narration, aligned captions, and the chosen visual into one vertical shot video.
-  async composeShot(tenant: string, reel: string, shot: any, visual: string) {
+  async composeShot(tenant: string, reel: string, shot: any, visual: string,context?:CallContext) {
     const dir = await this.folder(tenant,reel); const output = path.join(dir,`${shot.id}-composed.mp4`);
-    const { audio, words } = await this.voice(tenant,reel,shot);
+    const { audio, words } = await this.voice(tenant,reel,shot,context);
     const probe=await run(this.c.FFPROBE_PATH,['-v','error','-show_entries','format=duration','-of','json',audio],{timeout:30000});
     const speechDuration=Number(JSON.parse(probe.stdout).format.duration);
     const rate=Math.max(1,speechDuration/(shot.plan.durationSeconds-0.15));
     if (rate>2) throw new Error('Voice-over is too long for its shot. Request a shorter line.');
     const subtitle = path.join(dir,`${shot.id}.ass`);
     const clean = (x: string) => x.replace(/[{}\\\r\n]/g,' ').slice(0,120);
+    const duration = shot.plan.durationSeconds;
+    const captions = words.flatMap((word: { start: number; end: number; word: string }, index: number) => {
+      const start = Math.max(0, Number(word.start) / rate);
+      const next = words[index + 1];
+      const end = Math.min(duration, Number(word.end) / rate, next ? Number(next.start) / rate : duration);
+      return Number.isFinite(start) && Number.isFinite(end) && end > start && stamp(start) !== stamp(end)
+        ? [`Dialogue: 0,${stamp(start)},${stamp(end)},Caption,,0,0,0,,${clean(word.word)}`] : [];
+    });
+    const margin = Math.round(this.c.RENDER_HEIGHT * 0.075);
     const lines = [`[Script Info]`,`ScriptType: v4.00+`,`PlayResX: ${this.c.RENDER_WIDTH}`,`PlayResY: ${this.c.RENDER_HEIGHT}`,
       `[V4+ Styles]`,`Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding`,
-      `Style: Caption,${this.c.CAPTION_FONT},48,&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,40,40,180,1`,
+      `Style: Caption,${this.c.CAPTION_FONT},48,&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,40,40,${margin * 2},1`,
       `Style: Heading,${this.c.CAPTION_FONT},38,&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,8,45,45,95,1`,
       `[Events]`,`Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`,
       `Dialogue: 0,${stamp(0)},${stamp(shot.plan.durationSeconds)},Heading,,0,0,0,,${clean(shot.plan.onScreenText)}`,
-      ...words.map((w:any) => `Dialogue: 0,${stamp(Number(w.start)/rate)},${stamp(Number(w.end)/rate)},Caption,,0,0,0,,${clean(w.word)}`)];
+      ...captions];
     await writeFile(subtitle,lines.join('\n'),'utf8');
     const {RENDER_WIDTH:w,RENDER_HEIGHT:h}=this.c;
     await reportProgress(this.db,tenant,shot.id,'composition','Rendering the shot with narration, captions and the music bed.');
-    await run(this.c.FFMPEG_PATH,['-y','-stream_loop','-1','-i',visual,'-i',audio,'-f','lavfi','-i',`sine=frequency=220:sample_rate=44100:duration=${shot.plan.durationSeconds}`,
-      '-filter_complex',`[0:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=25,subtitles=filename='${quote(subtitle)}',format=yuv420p[v];[2:a]volume=0.015,afade=t=in:d=0.4,afade=t=out:st=${Math.max(0,shot.plan.durationSeconds-0.5)}:d=0.5[m];[1:a]atempo=${rate.toFixed(5)},apad,volume=1.0[a];[a][m]amix=inputs=2:duration=first:normalize=0[mix]`,
+    await run(this.c.FFMPEG_PATH,['-y','-i',visual,'-i',audio,'-f','lavfi','-i',`sine=frequency=220:sample_rate=44100:duration=${shot.plan.durationSeconds}`,
+      '-filter_complex',`[0:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=25,tpad=stop_mode=clone:stop_duration=${duration},subtitles=filename='${quote(subtitle)}',format=yuv420p[v];[2:a]volume=0.015,afade=t=in:d=0.4,afade=t=out:st=${Math.max(0,shot.plan.durationSeconds-0.5)}:d=0.5[m];[1:a]atempo=${rate.toFixed(5)},apad,volume=1.0[a];[a][m]amix=inputs=2:duration=first:normalize=0[mix]`,
       '-map','[v]','-map','[mix]','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast','-c:a','aac','-ar','44100','-ac','2',output],{timeout:300000,maxBuffer:1024*1024});
     return output;
   }

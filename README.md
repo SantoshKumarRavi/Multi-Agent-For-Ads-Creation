@@ -20,17 +20,29 @@ npm run doctor
 npm start
 ```
 
-Open http://127.0.0.1:3000, register a brand, and import mock.shop. CSV upload is displayed as in development and disabled in the interface while awaiting end-to-end verification. `npm run setup` installs dependencies and builds both applications. `npm start` serves the built interface and API together. For hot reload, use `npm run dev` and open http://localhost:5173. The API listens only on the local machine.
+Open http://127.0.0.1:3000, register a brand, and import mock.shop or upload a CSV from the Catalog tab. `npm run setup` installs dependencies and builds both applications. `npm start` serves the built interface and API together. For hot reload, use `npm run dev` and open http://localhost:5173. The API listens only on the local machine.
 
 Copy `backend/.env.example` to `backend/.env` and configure your own credentials before startup. Keep it local. The doctor reports configuration status without printing credentials.
 
 On Windows, run `npm run setup:piper` and configure `PIPER_EXECUTABLE` and `PIPER_MODEL_PATH` for local narration. Run `npm run seed` to create ten test accounts. Their generated credentials are written to `backend/.env` under `TEST_USER_A_*` through `TEST_USER_J_*`. Existing accounts and passwords are preserved on repeated runs. Each account has its own brand workspace.
 
-For assignment testing, every signed-in user can enable **Enable admin editing for testing** on **Budget & quota** to change the shared video cap and their own brand cap. Changes preserve consumed usage and existing reservations. Shared-limit changes apply to every brand using this provider account.
+In development and test environments, signed-in users can enable **Enable admin editing for testing** on **Budget & quota** to change the shared video cap and their own brand cap. Changes preserve consumed usage and existing reservations. Shared-limit changes apply to every brand using this provider account. Production workspace users have read-only access to limits.
 
 The CSV uses the headers `id,title,price,image_url,currency,tags,compare_at_price,created_at,description`. Required columns are title, price and image_url. Currency defaults to USD, and multiple tags are separated by `|`. Each product image must be a public HTTPS URL. At least five distinct products are needed for a batch.
 
 ## Provider configuration
+
+### Manual agent model selection
+
+Open **Catalog → Models** before starting a batch. Choose a model for Planner, Director (including shot revisions), Budget, and Visual critic. The application stores the choices on the batch so worker restarts and retries keep the original selection. Existing batches without a selection continue to use the configured Gemini default.
+
+Set `OPENROUTER_ENABLED=true` and configure a server-only `OPENROUTER_API_KEY` to add compatible GPT and other OpenRouter models to the searchable list. The catalog filters for structured output, and the critic also requires image input. The availability and cost of individual models depend on OpenRouter. Use an OpenRouter key with a credit limit. Existing application video quotas cover Hugging Face generation and do not cap OpenRouter spending. `FREE_TIER_CONFIRMED=true` remains the legacy switch that enables cloud calls and does not guarantee that calls are free. Narration, captions and image-to-video still use the server-configured media engines shown in the picker.
+
+### Existing media and Gemini setup
+
+**Video engines.** In **Catalog → Models**, choose source-photo motion, the configured Hugging Face Space, or a hosted model. Enable Kling or Veo with `FAL_ENABLED=true` and a server-only `FAL_KEY`. `I2V_MAX_SECONDS` must allow at least 5 seconds for Kling 3.0 Pro or 6 for Veo 3.1 Fast. fal bills separately from application credits and Hugging Face quota. The worker saves the provider request ID so it can resume checking the same request. If acceptance is unknown, the request requires reconciliation. Hugging Face ZeroGPU exhaustion is checked before new submissions when its API returns a current balance.
+
+**Catalog and workflow.** Search a catalog and select up to five products, or let the planner choose five. Create a single-product catalog manually, or copy the current catalog and add the product to the copy. The Workflow tab shows the actual LangGraph topology and recent persisted shot activity.
 
 1. `GEMINI_API_KEY` and `GEMINI_MODEL` enable the four agent roles. Check model access and account limits first.
 2. `GROQ_API_KEY` and `GROQ_WHISPER_MODEL` enable word timestamps. For narration set `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`, or select `TTS_PROVIDER=piper` and configure `PIPER_EXECUTABLE` and `PIPER_MODEL_PATH`.
@@ -60,6 +72,8 @@ Supabase PostgreSQL stores app metadata, and a private Supabase Storage bucket s
 
 ## Worker and media settings
 
+**Container deployment.** Build with `docker build -t grapes:local .`. Use the same image with `PROCESS_ROLE=web` and `PROCESS_ROLE=worker`, or run both workloads together with `PROCESS_ROLE=all`. For split services, configure the same PostgreSQL database and private Supabase Storage bucket. Set `FRONTEND_URL` to the external HTTPS origin. Mount the database CA when configured and inject credentials from the host's secret store. The Linux image installs FFmpeg and defaults to ElevenLabs, with `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` required for cloud narration. Azure Pipelines configuration is included for build, test and container build.
+
 `const worker = new Worker(db, config, graph)` creates a background queue consumer inside the NestJS backend process. It is not a separate machine or Node.js worker thread. When `WORKER_ENABLED=true`, it polls PostgreSQL for queued work, claims jobs transactionally, runs the LangGraph workflow and writes the result back to the database. The lock lease lets another process resume a job after a backend crash. Finished shot files are reused during graph replay. `WORKER_CONCURRENCY` controls how many product jobs this backend runs at once. The database still gates video calls independently. Set `WORKER_ENABLED=false` to leave the API up while pausing queue processing.
 
 Shot progress and timestamped events are saved in PostgreSQL. The app surfaces planning, budget, Hugging Face generation, download, identity review, voice, captions, composition and finalization stages while work runs. A product reviewer can inspect original generated clips and finished shots, see the critic result, and start a fresh Hugging Face hero version with a direct movement instruction. A saved Hugging Face result URL lets the app retry a download without submitting another generation.
@@ -85,13 +99,17 @@ flowchart TD
   DB --> Review[Review queue and shot redo]
 ```
 
-The batch graph runs the Planner. Each selected product gets a reel graph with Director, Budget, media/critic and assembly nodes. Gemini outputs are parsed and validated before use. The backend enforces product ownership, selection count, shot roles and duration, and budget limits. Product jobs can run concurrently while reservations are serialized in the database. A reviewer comment produces a new version of only the chosen shot, then the reel is assembled again from the current three shot assets.
+The batch graph runs the Planner. Each selected product gets a reel graph with Director, Product Claims Reviewer, Budget, media/critic and assembly nodes. The Reviewer chooses between two tenant-scoped read-only tools for product facts and shot plans, must inspect both, and can request one Director refinement round. Gemini outputs are parsed and validated before use. The backend enforces product ownership, selection count, shot roles and duration, and budget limits. Product jobs can run concurrently while reservations are serialized in the database. A reviewer comment produces a new version of only the chosen shot, then the reel is assembled again from the current three shot assets.
 
-Job rows, completed shot assets and AI call outcomes are stored in PostgreSQL. Replaying the graph after a worker lease expires reuses those outputs. This prototype does not use a LangGraph checkpointer to resume in the middle of a node. A provider submission with an unknown outcome is held for human reconciliation, since the configured Gradio integration does not guarantee a recoverable provider job ID. It will not automatically resubmit that uncertain request. Completed real provider calls are reused from the call ledger.
+Job rows, completed shot assets, agent delegation/tool-use metadata and AI call outcomes are stored in PostgreSQL. Production LangGraph graphs use PostgresSaver checkpoints keyed by job ID; tests use MemorySaver. Replaying a graph after a worker lease expires resumes from checkpoints and reuses persisted outputs. A provider submission with an unknown outcome is held for human reconciliation, since the configured Gradio integration does not guarantee a recoverable provider job ID. It will not automatically resubmit that uncertain request. Completed real provider calls are reused from the call ledger.
 
 The generated music bed is a simple synthesized tone generated by FFmpeg. It is original local audio and can be replaced with an appropriately licensed track in a later iteration. Review the output for musical quality before submitting.
 
 ## Verification
+
+For bounded agent delegation, persistent LangGraph checkpoints, Jaeger traces, Prometheus/Grafana runtime SLOs, alert rules, and the visual-identity evaluation/release gate, see [AI evaluation and production observability](docs/ai-evals-observability.md).
+
+Saved critic evaluation runs are available in [the evaluation reports](backend/evals/reports).
 
 ```powershell
 npm test
@@ -107,8 +125,7 @@ For real acceptance, configure providers, import a catalog, and run a batch. Ins
 ### Features to work on
 
 - Add music support beyond the current synthesized audio bed.
-- Complete end-to-end testing of CSV import and enable CSV upload in the interface.
-- Allow another set of ads to be generated from the same catalog, including repeated products, with an explicit new-batch action.
+- Verify a browser CSV upload through a live provider render.
 - Add transitions between shots.
 - Support more image-to-video models and providers. The current integration uses Hugging Face because of cost constraints.
 - Add Redis.
@@ -123,9 +140,15 @@ For real acceptance, configure providers, import a catalog, and run a batch. Ins
 
 ## Boundaries and next steps
 
+### Future iteration on hold
+
+**Live2.ai-inspired product tagging.** Live2.ai helps brands monitor social conversations and creator campaigns, then use rights-cleared content in shoppable videos and other commerce channels. A future Catalog-to-Reels iteration could suggest a catalog product and exact variant for a creator video, show the matching evidence, and let a merchant approve the tag before publishing.
+
+**On hold pending an explicit request to implement it.**
+
 - The app is a local demo, not a hardened multi-user deployment. Production needs a shared persistent login rate limiter, secure secret management, object storage, and more extensive authorization and security testing.
 - Hugging Face Spaces differ in input/output schema and can sleep, change, or become unavailable. The dashboard periodically reads ZeroGPU account quota, while GPU-time quotas themselves are not reserved by the app.
 - Submitted or timed-out Gradio calls cannot currently be reconciled by job ID through the adapter. Unknown outcomes hold capacity and need manual investigation. The app does not yet provide a reconciliation screen.
-- A second batch from the exact same imported catalog is intentionally deduplicated in this prototype. Importing changed catalog content creates a new catalog.
+- **Generate another batch** creates a new set of reels from the same catalog. Retrying a submission with the same idempotency key returns the original batch. Importing changed catalog content creates a new catalog.
 - Retry and visual critic tests use simulated failures. Real model accuracy is probabilistic and requires human inspection. The system does not certify that a passing clip has preserved every product detail.
 - The simple product choices and visual treatment should be improved after real-provider testing. Track actual free-tier provider balances and timestamps where the chosen APIs expose them.

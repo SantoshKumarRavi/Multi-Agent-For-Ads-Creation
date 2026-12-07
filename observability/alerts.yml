@@ -1,0 +1,39 @@
+groups:
+  - name: catalog-to-reels-slos
+    rules:
+      - alert: ReelJobNeedsHumanRateHigh
+        expr: sum(rate(grapes_workflow_jobs_total{status="needs_person"}[15m])) / clamp_min(sum(rate(grapes_workflow_jobs_total{status=~"complete|needs_person"}[15m])), 0.001) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          slo: workflow_success
+        annotations:
+          summary: More than 5% of terminal workflow jobs need human intervention.
+          description: Inspect correlated job, graph stage, provider call, and shot version records.
+      - alert: ProviderFailureRateHigh
+        expr: sum(rate(grapes_provider_calls_total{status=~"failed|uncertain"}[10m])) / clamp_min(sum(rate(grapes_provider_calls_total[10m])), 0.001) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+          slo: provider_reliability
+        annotations:
+          summary: Provider failures or uncertain outcomes exceed 10%.
+          description: Break down by provider and operation; inspect recent call ledger entries and Jaeger traces.
+      - alert: ReelQueueWaitP95High
+        expr: histogram_quantile(0.95, sum by (le) (rate(grapes_workflow_queue_wait_seconds_bucket{kind="reel"}[15m]))) > 120
+        for: 10m
+        labels:
+          severity: warning
+          slo: queue_wait
+        annotations:
+          summary: Reel job queue wait p95 exceeds 2 minutes.
+          description: Check worker enabled state, concurrency, provider-capacity waits, and job backlog.
+      - alert: ReelJobDurationP95High
+        expr: histogram_quantile(0.95, sum by (le,kind) (rate(grapes_workflow_job_duration_seconds_bucket{kind="reel"}[30m]))) > 900
+        for: 15m
+        labels:
+          severity: warning
+          slo: render_latency
+        annotations:
+          summary: Reel job duration p95 exceeds 15 minutes.
+          description: Inspect graph-stage spans and provider/media latency before changing worker concurrency.

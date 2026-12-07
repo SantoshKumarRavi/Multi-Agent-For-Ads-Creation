@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 test('HTTP sessions isolate catalogs and repeated batch requests create one job',async()=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'grapes-api-'));
   const port=21000+Math.floor(Math.random()*20000);
-  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false'},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false',GEMINI_API_KEY:'fixture',GROQ_API_KEY:'fixture',TTS_PROVIDER:'elevenlabs',ELEVENLABS_API_KEY:'fixture',ELEVENLABS_VOICE_ID:'fixture',SUPABASE_URL:'',SUPABASE_SECRET_KEY:''},stdio:['ignore','pipe','pipe']});
   let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   const root=`http://127.0.0.1:${port}/api`;
   try {
@@ -36,13 +36,46 @@ test('HTTP sessions isolate catalogs and repeated batch requests create one job'
     assert.equal(Number(otherBudgets.find((x:any)=>x.scope!=='brand').seconds_limit),40);
     assert.equal((await request('/budget/limits','',{scope:'shared',seconds:100,credits:10})).status,401);
     const imported=await (await request('/catalog/csv',a,{csv,name:'A catalog'})).json() as any;
+    const library = await (await request('/models',a)).json() as { models: { id:string }[] };
+    const native = library.models.find(model => model.id.startsWith('gemini:'))!;
+    assert.ok(native);
+    assert.equal((await request('/batches',a,{catalogId:imported.id,idempotencyKey:randomUUID(),
+      models:{critic:'openrouter:unknown/model'},
+    })).status,400);
+    const invalid = await request('/catalog/csv',a,{csv:'title,price,image_url\nMug,,https://example.com/mug.jpg',name:'Invalid'});
+    assert.equal(invalid.status,400);
+    assert.match((await invalid.json() as { error:string }).error,/Product row 1: Price is required/);
     const other=await (await request('/dashboard',b)).json() as any; assert.equal(other.catalogs.length,0);
     const leaked=await (await request(`/catalog/${imported.id}/products`,b)).json() as any;assert.equal(leaked.length,0);
     assert.equal((await request(`/assets/${randomUUID()}`,b)).status,404);
     const key=randomUUID();const results=await Promise.all(Array.from({length:5},()=>request('/batches',a,{catalogId:imported.id,idempotencyKey:key}).then(r=>r.json() as Promise<any>)));
-    assert.ok(results.every(x=>x.id===results[0].id));
+    assert.ok(results[0].id && results.every(x=>x.id===results[0].id));
+    assert.deepEqual(results[0].model_selections,{planner:native.id,director:native.id,budget:native.id,critic:native.id});
     const dashboard=await (await request('/dashboard',a)).json() as any;
     assert.equal(dashboard.batches.length,1);assert.equal(dashboard.jobs.length,1);assert.equal(dashboard.logs.length,0);
+    const repeat = await request('/batches',a,{catalogId:imported.id,idempotencyKey:randomUUID()});
+    assert.equal(repeat.status,200);
+    assert.notEqual((await repeat.json() as { id:string }).id,results[0].id);
+    const afterRepeat = await (await request('/dashboard',a)).json() as any;
+    assert.equal(afterRepeat.jobs.length,2);
+    const small = await (await request('/catalog/csv',a,{
+      csv:'title,price,image_url\nMug,0,https://example.com/mug.jpg',name:'Small catalog',
+    })).json() as { id:string };
+    assert.equal((await request('/batches',a,{catalogId:small.id,idempotencyKey:randomUUID()})).status,400);
+    const productResponse = await request('/catalog/product',a,{
+      catalogId:small.id,name:'Small catalog updated',title:'Travel mug',image_url:'https://example.com/travel-mug.jpg',price:99,currency:'INR',
+    });
+    assert.equal(productResponse.status,200);
+    const updated = await productResponse.json() as { id:string };
+    assert.notEqual(updated.id,small.id);
+    const products = await (await request('/catalog/'+updated.id+'/products',a)).json() as { id:string }[];
+    assert.equal(products.length,2);
+    const single = await request('/batches',a,{catalogId:updated.id,productIds:[products[0].id],videoModel:'photo',idempotencyKey:randomUUID()});
+    assert.equal(single.status,200);
+    assert.deepEqual((await single.json() as {product_ids:string[]}).product_ids,[products[0].id]);
+    assert.equal((await request('/batches',a,{catalogId:small.id,productIds:[products[0].id],idempotencyKey:randomUUID()})).status,400);
+    const graph = await (await request('/workflow',a)).json() as { reel:{ nodes:string[] } };
+    assert.ok(graph.reel.nodes.includes('make_and_critic'));
   } finally {
     child.kill();await new Promise<void>(resolve=>{if(child.exitCode!==null)resolve();else child.once('exit',()=>resolve());});
     await rm(dir,{recursive:true,force:true});

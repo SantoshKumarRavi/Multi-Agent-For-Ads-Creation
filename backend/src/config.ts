@@ -7,12 +7,17 @@ const nonnegative = (fallback: number) => z.coerce.number().nonnegative().defaul
 // Central environment contract; Zod coerces numeric settings and supplies documented defaults.
 export const configSchema = z.object({
   DATABASE_URL: z.string().default(''), DATABASE_SSL_CA_FILE: z.string().default(''), PORT: positive(3000),
+  HOST: z.string().default('127.0.0.1'), PROCESS_ROLE: z.enum(['web','worker','all']).default('all'),
   FRONTEND_URL: z.string().url().default('http://localhost:5173'),
   NODE_ENV: z.string().default('development'),
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().default(''), OTEL_SERVICE_NAME: z.string().default('catalog-to-reels'),
+  METRICS_TOKEN: z.string().default(''),
   MEDIA_DIR: z.string().default('./media'), WORKER_CONCURRENCY: positive(2),
   WORKER_ENABLED: z.string().default('true'), FREE_TIER_CONFIRMED: z.string().default('false'),
   GEMINI_API_KEY: z.string().default(''), GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  OPENROUTER_API_KEY: z.string().default(''), OPENROUTER_ENABLED: z.enum(['true', 'false']).default('false'),
   HF_TOKEN: z.string().default(''), HF_SPACE_ID: z.string().default(''),
+  FAL_ENABLED: z.enum(['true', 'false']).default('false'), FAL_KEY: z.string().default(''),
   SUPABASE_URL: z.string().default(''), SUPABASE_SECRET_KEY: z.string().default(''), SUPABASE_STORAGE_BUCKET: z.string().default('grapes-media'),
   HF_SPACE_URL: z.string().default(''), HF_GRADIO_API_NAME: z.string().default(''),
   HF_INPUT_TEMPLATE: z.string().default('{}'), HF_OUTPUT_PATH: z.string().default('[0]'),
@@ -56,7 +61,8 @@ export function loadConfig(overrides: Record<string, unknown> = {}): Config {
 export function readiness(c: Config) {
   const missing: string[] = [];
   if (c.FREE_TIER_CONFIRMED !== 'true') missing.push('FREE_TIER_CONFIRMED');
-  for (const key of ['GEMINI_API_KEY', 'GROQ_API_KEY'] as const) if (!c[key]) missing.push(key);
+  if (!c.GEMINI_API_KEY && !(c.OPENROUTER_ENABLED === 'true' && c.OPENROUTER_API_KEY)) missing.push('An agent model provider');
+  if (!c.GROQ_API_KEY) missing.push('GROQ_API_KEY');
   if (c.TTS_PROVIDER === 'elevenlabs') {
     for (const key of ['ELEVENLABS_API_KEY','ELEVENLABS_VOICE_ID'] as const) if (!c[key]) missing.push(key);
   } else {

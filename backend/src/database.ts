@@ -12,6 +12,7 @@ export class Database implements Sql {
   private embedded?: PGlite;
   private pool?: pg.Pool;
   private tail: Promise<unknown> = Promise.resolve();
+  getNativePool() { return this.pool; }
   // Startup connects to PostgreSQL; the embedded PGlite path is reserved for isolated automated tests.
   async open(config: Config) {
     if (config.DATABASE_URL) {

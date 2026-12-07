@@ -11,6 +11,7 @@ export const configSchema = z.object({
   FRONTEND_URL: z.string().url().default('http://localhost:5173'),
   NODE_ENV: z.string().default('development'),
   PUBLIC_REGISTRATION_ENABLED: z.enum(['true','false']).default('true'),
+  WOOCOMMERCE_ALLOWED_STORES: z.string().default(''),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().default(''), OTEL_SERVICE_NAME: z.string().default('catalog-to-reels'),
   METRICS_TOKEN: z.string().default(''),
   MEDIA_DIR: z.string().default('./media'), WORKER_CONCURRENCY: positive(2),

@@ -17,6 +17,9 @@
 .shot-progress{display:flex;gap:12px;align-items:flex-start;margin:12px 0;padding:13px;border-radius:9px;background:#eef4ea;border:1px solid #e0eadb}.shot-progress>i{flex:none;width:10px;height:10px;margin-top:4px;border-radius:50%;background:#789d6d}.shot-progress.is-running>i{animation:progress-pulse 1.3s ease-in-out infinite}.shot-progress.is-blocked{background:#fff2ed;border-color:#f0d6ce}.shot-progress.is-blocked>i{background:#bd705c}.shot-progress strong{font-size:13px;text-transform:capitalize}.shot-progress p{margin:4px 0;font-size:12px}.shot-progress small{font-size:10px;color:#89958b}.progress-error{margin:10px 0}.progress-error strong{display:block;margin-bottom:5px}.progress-error p+p{margin-top:6px}.event-list{margin-top:10px}.event-list p{border-left:2px solid #d8e4d5;padding-left:9px}.shot-history .redo button{white-space:nowrap}@keyframes progress-pulse{50%{opacity:.35;transform:scale(.8)}}
 
 .model-picker { margin-top: 24px; }
+.store-import { margin-top: 0; }
+.store-import form { display: grid; gap: 12px; margin-top: 14px; }
+.store-import form button { justify-self: start; }
 .model-picker label { display: grid; gap: 6px; font-weight: 600; }
 .model-picker > label { max-width: 420px; }
 .model-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; margin: 14px 0; }

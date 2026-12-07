@@ -11,6 +11,7 @@ import { loadConfig, readiness } from './config.js';
 import { Database } from './database.js';
 import { Auth } from './auth.js';
 import { Catalog } from './catalog.js';
+import { readShopifyCatalog, readWooCatalog } from './store-catalog.js';
 import { Budget } from './budget.js';
 import { Calls } from './calls.js';
 import { Agents } from './agents.js';
@@ -115,6 +116,18 @@ class Api {
       }
       // Import/catalog routes call Catalog and always scope database reads to the authenticated tenant.
       if (method === 'POST' && route === '/catalog/mock') return send(await catalog.mock(user.tenant_id,'default'));
+      if (method === 'POST' && route === '/catalog/store') {
+        const common = { name: z.string().trim().min(1).max(100), store: z.string().trim().min(1).max(200) };
+        const input = z.discriminatedUnion('platform', [
+          z.object({ ...common, platform: z.literal('shopify'), token: z.string().trim().min(1).max(512) }).strict(),
+          z.object({ ...common, platform: z.literal('woocommerce') }).strict(),
+        ]).parse(body);
+        const result = input.platform === 'shopify'
+          ? await readShopifyCatalog(input.store, input.token)
+          : await readWooCatalog(input.store, config.WOOCOMMERCE_ALLOWED_STORES);
+        if (!result.rows.length) throw new HttpException('No products with a price and an HTTPS image were found.',422);
+        return send(await catalog.save(user.tenant_id, input.name, result.source, result.rows));
+      }
       if (method === 'POST' && route === '/catalog/csv') { const p=z.object({csv:z.string().max(2000000),name:z.string().min(1).max(100)}).parse(body); return send(await catalog.csv(user.tenant_id,p.csv,p.name)); }
       if (method === 'POST' && route === '/catalog/product') {
         const p = z.object({ catalogId:idSchema.optional(), name:z.string().trim().min(1).max(100),

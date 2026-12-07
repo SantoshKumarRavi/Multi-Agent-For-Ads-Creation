@@ -20,7 +20,7 @@ npm run doctor
 npm start
 ```
 
-Open http://127.0.0.1:3000, register a brand, and import mock.shop or upload a CSV from the Catalog tab. `npm run setup` installs dependencies and builds both applications. `npm start` serves the built interface and API together. For hot reload, use `npm run dev` and open http://localhost:5173. The API listens only on the local machine.
+Open http://127.0.0.1:3000, register a brand, and import from Shopify or WooCommerce in the Catalog tab. CSV, manual entry, and a mock.shop sample are also available. See the [store import guide](docs/catalog-integrations.md). `npm run setup` installs dependencies and builds both applications. `npm start` serves the built interface and API together. For hot reload, use `npm run dev` and open http://localhost:5173. The API listens only on the local machine.
 
 Copy `backend/.env.example` to `backend/.env` and configure your own credentials before startup. Keep it local. The doctor reports configuration status without printing credentials.
 

@@ -54,6 +54,7 @@ function App() {
   const [productQuery, setProductQuery] = useState('');
   const [productIds, setProductIds] = useState<string[]>([]);
   const [productError, setProductError] = useState('');
+  const [storePlatform, setStorePlatform] = useState<'shopify' | 'woocommerce'>('shopify');
   const [topology, setTopology] = useState<Topology>();
   const [workflowError, setWorkflowError] = useState('');
   const visibleProducts = productList?.catalog === catalog ? productList.products : [];
@@ -150,14 +151,34 @@ function App() {
       <p>Import your products and choose a catalog for your next batch.</p></div>
     </div>
     <div className="import-grid">
-      <div className="panel">
+      <div className="panel model-picker store-import">
         <div className="panel-icon"><Library /></div>
-        <h2>Try a demo catalog</h2>
-        <p>Explore the workflow with sample products from mock.shop.</p>
-        <button className="primary" disabled={busy} onClick={() => void action(async () => {
-          const imported = await post('/catalog/mock');
-          setCatalog(imported.id);
-        })}><Plus size={17} /> Import demo catalog</button>
+        <h2>Import from a store</h2>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const fields = new FormData(form);
+          const input = { platform: storePlatform, name: fields.get('name'), store: fields.get('store'),
+            ...(storePlatform === 'shopify' ? { token: fields.get('token') } : {}) };
+          void action(async () => {
+            const imported = await post('/catalog/store', input);
+            form.reset();
+            setCatalog(imported.id);
+          });
+        }}>
+          <label>Platform<select value={storePlatform} disabled={busy} onChange={event =>
+            setStorePlatform(event.target.value === 'woocommerce' ? 'woocommerce' : 'shopify')}>
+            <option value="shopify">Shopify</option>
+            <option value="woocommerce">WooCommerce</option>
+          </select></label>
+          <label>Catalog name<input name="name" required maxLength={100} /></label>
+          <label key={storePlatform}>{storePlatform === 'shopify' ? 'Shopify store hostname' : 'WooCommerce store URL'}
+            <input name="store" required maxLength={200} placeholder={storePlatform === 'shopify' ? 'your-store.myshopify.com' : 'https://your-store.com'} />
+          </label>
+          {storePlatform === 'shopify' && <label>Admin API access token<input name="token" type="password" required maxLength={512} autoComplete="off" /></label>}
+          <p>{storePlatform === 'shopify' ? 'Use a token with read_products access. The token is used for this import only.' : 'Ask your workspace operator to enable your store URL. This import uses your public product catalog.'}</p>
+          <button className="primary" disabled={busy}><Plus size={17} /> Import store catalog</button>
+        </form>
       </div>
       <div className="panel">
         <div className="panel-icon pale"><Upload /></div>
@@ -171,6 +192,13 @@ function App() {
           }} />
       </div>
     </div>
+    <details className="panel model-picker">
+      <summary>Sample catalog for testing</summary>
+      <button className="outline" disabled={busy} onClick={() => void action(async () => {
+        const imported = await post('/catalog/mock');
+        setCatalog(imported.id);
+      })}>Import mock.shop sample data</button>
+    </details>
     <details className="panel model-picker">
       <summary>Add a product manually</summary>
       <form onSubmit={event => {

@@ -89,7 +89,17 @@ export class Calls {
         if (/exceeded your free ZeroGPU quota/i.test(e.message)) e = new ProviderError('Hugging Face rejected generation because its ZeroGPU quota is exhausted. Wait for the provider quota reset.',429,61000);
         // LangChain and Gradio may surface HTTP status through their SDK error objects.
         const status = Number((error as any)?.status ?? (error as any)?.statusCode ?? (error as any)?.response?.status);
-        if (!(e instanceof ProviderError) && Number.isInteger(status) && status >= 400 && status <= 599) e = new ProviderError('Provider returned HTTP ' + status, status);
+        if (!(e instanceof ProviderError) && Number.isInteger(status) && status >= 400 && status <= 599) {
+          let detail = '';
+          if (spec.provider === 'gemini' && status === 400) {
+            if (/user location|country or region|location is not supported/i.test(e.message)) detail = ' (Gemini does not support this server location)';
+            else if (/api.key|API_KEY_INVALID/i.test(e.message)) detail = ' (Gemini rejected the API key)';
+            else if (/response.schema|responseschema|response_json_schema|invalid schema/i.test(e.message)) detail = ' (Gemini rejected the structured response schema)';
+            else if (/billing|paid tier|free tier/i.test(e.message)) detail = ' (check Gemini billing and tier settings)';
+            appLog.warn('ai.gemini_request_rejected',{operation:spec.operation,reason:detail||'unknown',jobId:c.jobId});
+          }
+          e = new ProviderError('Provider returned HTTP ' + status + detail, status);
+        }
         const rejected = e instanceof ProviderError && e.status === 429;
         const canRetry = attempt < this.config.PROVIDER_MAX_ATTEMPTS && (e instanceof BeforeSubmissionError || rejected || (spec.safeRetry && e instanceof ProviderError && e.status >= 500)) && (!(e instanceof ProviderError) || e.retryAfterMs<=60000);
         const ambiguous = !(e instanceof ProviderError) && !(e instanceof BeforeSubmissionError) && !spec.safeRetry;

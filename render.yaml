@@ -1,8 +1,9 @@
 services:
   - type: web
-    name: catalog-to-reels-api
+    name: catalog-to-reels-api-us
     runtime: docker
     plan: free
+    region: oregon
     branch: codex/catalog-to-reels-feature-upgrades
     autoDeployTrigger: off
     dockerfilePath: ./Dockerfile

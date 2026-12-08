@@ -17,4 +17,8 @@ For the supervised demo, `render.yaml` defines a single free Docker web service 
 
 ## Current status
 
+### December 9 provider hotfix
+
+Gemini rejected the Director request from the Singapore service with HTTP 400 because of the server location. Production now proxies to the [Oregon backend](https://catalog-to-reels-api-us.onrender.com/) using the same database and private media storage. The previous worker was suspended before the retry. The hotfix exposes only a short, allowlisted reason for Gemini HTTP 400 errors and keeps raw provider payloads out of the log. Only the existing Beanie reel job was requeued. Its Director, claims review, and budget calls succeeded on the Oregon worker. ElevenLabs subsequently returned HTTP 402 at narration, so the reel remains unfinished.
+
 The production deployment was built from commit `c032893` on the feature branch. The local build and all 22 automated tests passed. The [Vercel frontend](https://catalog-to-reels.vercel.app/) responded with HTTP 200, and the [Render Docker service](https://catalog-to-reels-api.onrender.com/) reported live in Singapore. Render has one worker, public registration is closed, and the database CA is mounted as a secret file. Through Vercel, the API returned `canRender=true` and `canGenerateVideo=true`. A provisioned demo account signed in, received a session cookie, and accessed `/api/me` and `/api/workflow`. An unauthenticated registration request returned HTTP 403. No paid provider calls or new render jobs were submitted during these checks. Check the first complete provider-backed render during the production demo.

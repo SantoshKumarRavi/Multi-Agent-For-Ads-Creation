@@ -138,6 +138,7 @@ export class Workflow {
   private async make(tenant:string,reel:string,batch:string,jobId:string,runId:string) {
     const p = await this.product(tenant,reel);
     const source = await this.media.source(tenant,reel,p);
+    const aspect = await this.media.photoAspect(source);
     await this.db.query("UPDATE reels SET status='making' WHERE id=$1 AND tenant_id=$2",[reel,tenant]);
     for (const shot of await this.currentShots(tenant,reel)) {
       if (shot.status === 'complete' && shot.asset_id) {
@@ -151,13 +152,15 @@ export class Workflow {
         await this.db.query('UPDATE shots SET plan=$1 WHERE id=$2 AND tenant_id=$3',[JSON.stringify(shot.plan),shot.id,tenant]);
       }
       let visual = ''; let mode = 'cheap_motion'; let critic: any = null; let warning = '';
+      const subject = {title:p.title,aspect,ordinal:shot.ordinal};
+      let photoMove: Awaited<ReturnType<Media['cheap']>> | undefined;
       const videoModel: VideoModel = p.video_model ?? 'huggingface';
       const configured = videoModel !== 'photo' && videoOptions(this.config,readiness(this.config).canGenerateVideo)
         .some(option => option.id === videoModel);
       if (shot.decision.mode === 'video' && configured) {
         for (let attempt=0;attempt<2;attempt++) {
           try {
-            visual = await this.media.genuine(tenant,reel,shot,source,attempt,videoModel);
+            visual = await this.media.genuine(tenant,reel,shot,source,attempt,videoModel,subject);
             await reportProgress(this.db,tenant,shot.id,'critic','Checking generated frames against the original product photo.');
             critic = await this.media.critic(tenant,reel,shot,p,source,visual,attempt,p.model_selections?.critic);
             if (critic.verdict === 'pass') { mode = 'video'; break; }
@@ -173,10 +176,10 @@ export class Workflow {
         fallbackShots.inc({reason:warning?'generation_or_identity_review':'budget_or_photo_mode'});
         await reportProgress(this.db,tenant,shot.id,'fallback',warning||'Creating still-photo motion.');
         visual = `${source}.${shot.id}.motion.mp4`;
-        await this.media.cheap(source,visual,shot.plan.durationSeconds);
+        photoMove = await this.media.cheap(source,visual,shot.plan.durationSeconds,subject);
       }
       const composed = await this.media.composeShot(tenant,reel,shot,visual);
-      const asset = await this.media.asset(tenant,reel,shot.id,'shot',composed,{mode,critic,warning,source_asset:source});
+      const asset = await this.media.asset(tenant,reel,shot.id,'shot',composed,{mode,critic,warning,photo_move:photoMove,source_asset:source});
       await this.db.query("UPDATE shots SET status='complete',asset_id=$1,actual_mode=$2,critic=$3 WHERE id=$4 AND tenant_id=$5",[asset,mode,JSON.stringify({result:critic,warning}),shot.id,tenant]);
       await reportProgress(this.db,tenant,shot.id,'complete','Shot complete. Waiting for final reel assembly.','complete');
     }

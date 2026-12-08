@@ -18,6 +18,7 @@ import type { Agents } from './agents.js';
 import { providerQuotas, quotaIsExhausted } from './quotas.js';
 import { falModel, falVideo, type VideoModel } from './video-models.js';
 import { productMotionPrompt } from './prompts.js';
+import { photoMotion, type MotionSubject } from './motion.js';
 
 class VideoQuotaExhausted extends ProviderError {
   constructor() { super('Hugging Face reports no available ZeroGPU capacity. Using motion from the original photo.', 409); }
@@ -118,13 +119,19 @@ export class Media {
     return file;
   }
   // Still-photo fallback animation; tracked as cheap_motion so it is never counted as genuine I2V.
-  async cheap(source: string, output: string, duration: number) {
+  async photoAspect(source: string) {
+    const {width, height} = await sharp(source).metadata();
+    return width && height ? width / height : 1;
+  }
+  async cheap(source: string, output: string, duration: number, subject?: MotionSubject) {
     const { RENDER_WIDTH:w, RENDER_HEIGHT:h } = this.c;
-    await run(this.c.FFMPEG_PATH,['-y','-loop','1','-i',source,'-vf',`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,zoompan=z='min(zoom+0.00015,1.035)':d=${duration*25}:s=${w}x${h}:fps=25,format=yuv420p`,'-t',String(duration),'-an','-c:v','libx264','-preset','veryfast',output],{ timeout: 240000, maxBuffer: 1024*1024 });
+    const { move, filter, frames } = photoMotion(subject ?? {title:'', aspect:await this.photoAspect(source), ordinal:1},w,h,duration);
+    await run(this.c.FFMPEG_PATH,['-y','-i',source,'-vf',filter,'-frames:v',String(frames),'-an','-c:v','libx264','-preset','veryfast',output],{ timeout: 240000, maxBuffer: 1024*1024 });
+    return move;
   }
   // Reserve budget, submit the original image to Gradio, record the provider call, then download its clip.
   // Unknown post-submission outcomes are handled conservatively to avoid silently duplicating generations.
-  async genuine(tenant: string, reel: string, shot: any, source: string, retry: number, videoModel: VideoModel = 'huggingface',context?:CallContext) {
+  async genuine(tenant: string, reel: string, shot: any, source: string, retry: number, videoModel: VideoModel, subject: MotionSubject, context?:CallContext) {
     const reservation = `${shot.id}:i2v:${retry}`;
     await reportProgress(this.db,tenant,shot.id,'budget','Checking available video budget and provider capacity.');
     const fal = falModel(videoModel);
@@ -139,7 +146,7 @@ export class Media {
       throw new ProviderBusy('Waiting for a video generation slot. This shot stays queued and will retry automatically.');
     }
     const output = path.join(await this.folder(tenant,reel),`${shot.id}-i2v-${retry}.mp4`);
-    const prompt = productMotionPrompt(shot.plan.visual, shot.decision?.fresh_generation ? shot.comment : undefined);
+    const prompt = productMotionPrompt(subject, shot.plan.visual, retry, shot.decision?.fresh_generation ? shot.comment : undefined);
     const promptHash=createHash('sha256').update(prompt).digest('hex');
     const slotHeartbeat=setInterval(()=>{void this.budget.keepProviderSlot(reservation).catch(()=>{});},15000);
     try {
@@ -236,19 +243,40 @@ export class Media {
     return this.agents.critic(tenant,`${shot.id}:critic:${attempt}`,{title:product.title},frames,model,{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'critic'});
   }
   // Generate narration with Piper or ElevenLabs, then get Groq Whisper word timings for captions.
+  private async piper(text: string, audio: string) {
+    await new Promise<void>((resolve,reject) => {
+      const process = spawn(this.c.PIPER_EXECUTABLE,['--model',this.c.PIPER_MODEL_PATH,'--output_file',audio],{stdio:['pipe','ignore','pipe']});
+      let stderr = '';
+      const timer = setTimeout(() => process.kill(),60000);
+      process.stderr.on('data',data => { stderr = (stderr + String(data)).slice(-4096); });
+      process.stdin.on('error',reject);
+      process.on('error',error => { clearTimeout(timer); reject(error); });
+      process.on('close',code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('Piper failed: '+stderr)); });
+      process.stdin.end(text);
+    });
+  }
+
+  private async localVoice(tenant: string, shot: any, audio: string) {
+    const {PIPER_EXECUTABLE, PIPER_MODEL_PATH, ESPEAK_NG_PATH} = this.c;
+    if (PIPER_EXECUTABLE && PIPER_MODEL_PATH) {
+      await reportProgress(this.db,tenant,shot.id,'voice','Creating the voice-over with the local Piper voice.');
+      try {
+        await this.piper(shot.plan.voiceOver,audio);
+        return;
+      } catch (error) {
+        if (!ESPEAK_NG_PATH) throw error;
+        console.warn('Piper narration failed; using eSpeak NG.');
+      }
+    }
+    await run(ESPEAK_NG_PATH,['-v','en-us','-s','155','-w',audio,'--',shot.plan.voiceOver],{timeout:30000,maxBuffer:1024*1024});
+  }
+
   async voice(tenant: string, reel: string, shot: any,context?:CallContext) {
     await reportProgress(this.db,tenant,shot.id,'voice','Creating the voice-over for this shot.');
     const dir = await this.folder(tenant,reel); const audio = path.join(dir,`${shot.id}-voice.wav`);
     const transcript = path.join(dir,`${shot.id}-words.json`);
     if (this.c.TTS_PROVIDER === 'piper') {
-      await new Promise<void>((resolve,reject) => {
-        const process = spawn(this.c.PIPER_EXECUTABLE,['--model',this.c.PIPER_MODEL_PATH,'--output_file',audio],{stdio:['pipe','ignore','pipe']});
-        let stderr = ''; process.stderr.on('data',data => { stderr += String(data).slice(0,4096); });
-        const timer = setTimeout(() => process.kill(),60000);
-        process.on('error',error => { clearTimeout(timer); reject(error); });
-        process.on('close',code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('Piper failed: '+stderr)); });
-        process.stdin.end(shot.plan.voiceOver);
-      });
+      await this.localVoice(tenant,shot,audio);
     } else {
       const encoded = await this.calls.run({tenant,key:`${shot.id}:tts`,provider:'elevenlabs',model:this.c.ELEVENLABS_MODEL_ID,operation:'text_to_speech',inputUnits:{characters:shot.plan.voiceOver.length},context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'voice'}},async()=>{
         const r = await checked(await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.c.ELEVENLABS_VOICE_ID)}`,{method:'POST',headers:{'xi-api-key':this.c.ELEVENLABS_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({text:shot.plan.voiceOver,model_id:this.c.ELEVENLABS_MODEL_ID}),signal:AbortSignal.timeout(60000)}));
@@ -257,9 +285,8 @@ export class Media {
         // A recorded 402 is replayed as a plain Error by Calls. Preserve that rejection and use local narration.
         const paymentRequired = error instanceof ProviderError ? error.status === 402
           : error instanceof Error && error.message === 'Provider returned HTTP 402';
-        if (!paymentRequired || !this.c.ESPEAK_NG_PATH) throw error;
-        await reportProgress(this.db,tenant,shot.id,'voice','ElevenLabs requires payment. Creating narration locally.');
-        await run(this.c.ESPEAK_NG_PATH,['-v','en-us','-s','155','-w',audio,'--',shot.plan.voiceOver],{timeout:30000,maxBuffer:1024*1024});
+        if (!paymentRequired || !(this.c.ESPEAK_NG_PATH || (this.c.PIPER_EXECUTABLE && this.c.PIPER_MODEL_PATH))) throw error;
+        await this.localVoice(tenant,shot,audio);
         return null;
       });
       if (encoded !== null) {

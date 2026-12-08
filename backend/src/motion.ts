@@ -65,7 +65,7 @@ export function photoMotion(subject: MotionSubject, width: number, height: numbe
   const interpolate = ([start, end]: readonly [number, number]) =>
     '(' + start + '+(' + (end - start) + ')*' + progress + ')';
   // Oversample the canvas so small animated shifts look smooth. Reserve space for the full photo at either extreme.
-  const inset = (size: number) => 2 * Math.floor(size * 0.8);
+  const inset = (size: number) => 2 * Math.floor(size * 0.76);
   const filter = [
     'scale=' + inset(width) + ':' + inset(height) + ':force_original_aspect_ratio=decrease',
     'pad=' + width * 2 + ':' + height * 2 + ':(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb',

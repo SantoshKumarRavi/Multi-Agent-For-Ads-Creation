@@ -174,6 +174,9 @@ export class Media {
         const image = handle_file(new Blob([bytes], {type:'image/jpeg'}));
         const substitute = (v: any): any => v === '$image' ? image : v === '$prompt' ? prompt : v === '$seed' ? Math.floor(Math.random()*2147483647) : Array.isArray(v) ? v.map(substitute) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k,x]) => [k,substitute(x)])) : v;
         const data = substitute(JSON.parse(this.c.HF_INPUT_TEMPLATE));
+        if (data && typeof data === 'object' && !Array.isArray(data) && typeof data.negative_prompt === 'string') {
+          data.negative_prompt = [data.negative_prompt, 'spinning product, turntable, tipping, rocking, floating product, camera roll, clipped product'].filter(Boolean).join(', ');
+        }
         await reportProgress(this.db,tenant,shot.id,'generation','Submitting the original product photo for Hugging Face generation.');
         const started=Date.now();
         const progressTimer=setInterval(()=>{void reportProgress(this.db,tenant,shot.id,'generation',`Hugging Face is generating product motion · ${Math.floor((Date.now()-started)/1000)} seconds elapsed.`).catch(()=>{});},10000);

@@ -2,13 +2,13 @@ import { heroMotion, type MotionSubject } from './motion.js';
 
 export function productMotionPrompt(subject: MotionSubject, visual: string, attempt: number, review?: string) {
   return [
-    'Make a polished, single-take product commercial using the supplied photo as the exact reference.',
-    'Product: ' + subject.title + '.',
+    'Product: ' + subject.title + '. Create a single-take commercial from the reference photo.',
+    'Lock the product in its original pose for the entire shot. It stays upright or resting exactly as pictured, facing the same direction with steady contact with the surface. Keep the same visible side of the product. All motion comes from the camera, studio lighting or background.',
     'Camera direction: ' + heroMotion(subject, attempt),
     'Styling ideas from the shot plan: ' + visual,
     review && 'Reviewer direction: ' + review,
     'Use one continuous move with a clear start and finish. The camera direction takes priority over conflicting movement in the shot plan. A reviewer may request a different move within the limits below.',
-    'Keep the whole product comfortably in frame. No spinning, turntable motion, repeated orbit, abrupt cuts, jitter or stretching.',
+    'Keep the whole product comfortably in frame. No product spin, turntable, tipping, rocking, lifting, repeated orbit, abrupt cuts, jitter or stretching.',
     'Preserve the exact silhouette, proportions, colours, logos, readable lettering and visible details. Animate camera, light or background without inventing product features, surfaces or claims.',
   ].filter(Boolean).join(' ');
 }

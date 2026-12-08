@@ -31,6 +31,7 @@ export const configSchema = z.object({
   ELEVENLABS_API_KEY: z.string().default(''), ELEVENLABS_VOICE_ID: z.string().default(''),
   ELEVENLABS_MODEL_ID: z.string().default('eleven_multilingual_v2'),
   PIPER_EXECUTABLE: z.string().default(''), PIPER_MODEL_PATH: z.string().default(''),
+  ESPEAK_NG_PATH: z.string().default(''),
   GROQ_API_KEY: z.string().default(''), GROQ_WHISPER_MODEL: z.string().default('whisper-large-v3-turbo'),
   FFMPEG_PATH: z.string().default('ffmpeg'), FFPROBE_PATH: z.string().default('ffprobe'),
   RENDER_WIDTH: z.coerce.number().int().positive().default(720),

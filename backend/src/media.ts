@@ -253,9 +253,20 @@ export class Media {
       const encoded = await this.calls.run({tenant,key:`${shot.id}:tts`,provider:'elevenlabs',model:this.c.ELEVENLABS_MODEL_ID,operation:'text_to_speech',inputUnits:{characters:shot.plan.voiceOver.length},context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'voice'}},async()=>{
         const r = await checked(await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.c.ELEVENLABS_VOICE_ID)}`,{method:'POST',headers:{'xi-api-key':this.c.ELEVENLABS_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({text:shot.plan.voiceOver,model_id:this.c.ELEVENLABS_MODEL_ID}),signal:AbortSignal.timeout(60000)}));
         return {value:Buffer.from(await r.arrayBuffer()).toString('base64')};
+      }).catch(async (error: unknown) => {
+        // A recorded 402 is replayed as a plain Error by Calls. Preserve that rejection and use local narration.
+        const paymentRequired = error instanceof ProviderError ? error.status === 402
+          : error instanceof Error && error.message === 'Provider returned HTTP 402';
+        if (!paymentRequired || !this.c.ESPEAK_NG_PATH) throw error;
+        await reportProgress(this.db,tenant,shot.id,'voice','ElevenLabs requires payment. Creating narration locally.');
+        await run(this.c.ESPEAK_NG_PATH,['-v','en-us','-s','155','-w',audio,'--',shot.plan.voiceOver],{timeout:30000,maxBuffer:1024*1024});
+        return null;
       });
-      const mp3 = path.join(dir,`${shot.id}-voice.mp3`); await writeFile(mp3,Buffer.from(encoded,'base64'));
-      await run(this.c.FFMPEG_PATH,['-y','-i',mp3,'-ac','1','-ar','44100',audio],{timeout:60000,maxBuffer:1024*1024});
+      if (encoded !== null) {
+        const mp3 = path.join(dir,`${shot.id}-voice.mp3`);
+        await writeFile(mp3,Buffer.from(encoded,'base64'));
+        await run(this.c.FFMPEG_PATH,['-y','-i',mp3,'-ac','1','-ar','44100',audio],{timeout:60000,maxBuffer:1024*1024});
+      }
     }
     await reportProgress(this.db,tenant,shot.id,'captions','Aligning spoken words with captions using Groq.');
     const words = await this.calls.run({tenant,key:`${shot.id}:whisper`,provider:'groq',model:this.c.GROQ_WHISPER_MODEL,operation:'transcription',inputUnits:{audio_bytes:(await readFile(audio)).length},context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'transcription'}},async()=>{

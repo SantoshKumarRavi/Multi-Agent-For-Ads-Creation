@@ -17,6 +17,14 @@ For the supervised demo, `render.yaml` defines a single free Docker web service 
 
 ## Current status
 
+### December 9 product motion and narration
+
+Backend commit `971f0b8` is live on Render in Oregon. The video prompt selects a single camera move from the product title, photo proportions, and shot number. Retries vary the direction and generated footage still goes through the visual critic. Photo mode uses an eased camera movement with a safe margin and records the selected move on the shot asset. The Docker image bundles the same Piper voice as the Windows setup for ElevenLabs HTTP 402, with eSpeak NG as the last fallback. The image build synthesizes a test WAV with the pinned Piper model.
+
+The build and all 22 automated tests passed. A focused FFmpeg check verified expected movement and visible margins on every frame across six paths. A Linux Piper smoke check produced a speech WAV. The Beanie production test completed the hook, Hugging Face hero, and call to action, with Piper narration and Groq captions on each shot. The 12.02-second 720 × 1280 H.264/AAC MP4 decoded in FFmpeg. The first Hugging Face take tipped the Beanie despite the requested pull-back. The deployed follow-up explicitly anchors the product and adds unwanted motion terms to the Space's negative prompt. Review sampled frames for motion as part of the release check. The existing critic reviews product identity.
+
+The follow-up regenerated only the Beanie hero and reused the hook and call-to-action assets. The identity critic rejected the first retry for adding a patch to the cuff. The accepted retry kept the hat upright with a slight camera move and changing light in the reviewed frames. Some frames contained faint generated text below the product. FFmpeg decoded the reassembled production MP4 at the same dimensions and duration.
+
 ### December 9 provider hotfix
 
 Gemini rejected the Director request from the Singapore service with HTTP 400 because of the server location. Production now proxies to the [Oregon backend](https://catalog-to-reels-api-us.onrender.com/) using the same database and private media storage. The previous worker was suspended before the retry. The hotfix exposes only a short, allowlisted reason for Gemini HTTP 400 errors and keeps raw provider payloads out of the log. Only the existing Beanie reel job was requeued. Its Director, claims review, and budget calls succeeded on the Oregon worker.

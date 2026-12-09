@@ -190,6 +190,18 @@ test('manual retry reattempts a transient planning failure and preserves its his
     assert.equal(requests,4);
     const rows=await f.db.query('SELECT status FROM ai_calls WHERE tenant_id=$1 AND job_id=$2 ORDER BY created_at',[user.tenant_id,job]);
     assert.deepEqual(rows.map(row=>row.status),['retryable','retryable','failed','succeeded']);
+    const legacy={...spec,key:'legacy-director'};
+    const rejected=async()=>{requests++;throw new ProviderError('Provider returned HTTP 400',400);};
+    await f.db.query('UPDATE jobs SET manual_retries=0 WHERE id=$1',[job]);
+    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
+    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
+    assert.equal(requests,5);
+    await f.db.query('UPDATE jobs SET manual_retries=1 WHERE id=$1',[job]);
+    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
+    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
+    assert.equal(requests,6);
+    await f.db.query('UPDATE jobs SET manual_retries=2 WHERE id=$1',[job]);
+    assert.equal(await calls.run(legacy,async()=>({value:'recovered plan'})),'recovered plan');
   } finally { await f.db.close(); }
 });
 // Replay test: interrupted workflow work reuses stored selection and completed shots instead of regenerating them.

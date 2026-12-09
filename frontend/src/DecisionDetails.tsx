@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { reelFailure } from './reel-failure';
+import { api, ApiError, post } from './api';
 
 type Shot = {id:string;ordinal:number;version:number;status:string;plan:any;decision:any;actual_mode:string|null;critic:any;comment:string|null;asset_id:string|null;progress:any};
 type Detail = {reel:any;shots:Shot[];reservations:any[];events:any[];calls:any[];sourceAssetId:string|null;jobs:any[];shotEvents:any[];claimsReviews?:any[]};
@@ -78,22 +79,48 @@ export function QuotaPanel({budgets,quotas,refresh,canManageBudget,saveLimits}:{
 
 // Per-reel explainability panel: fetch saved shot versions/events/calls and expose targeted redo actions.
 export function DecisionDetails({reelId,reelStatus,comments,setComments,action,busy,refreshToken}:{reelId:string;reelStatus:string;comments:Record<string,string>;setComments:(v:Record<string,string>)=>void;action:(fn:()=>Promise<unknown>)=>void;busy:boolean;refreshToken:string}) {
-  const [detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState('');
-  useEffect(()=>{let active=true;fetch(`/api/reels/${reelId}/details`,{credentials:'include'}).then(async r=>{const body=await r.json();if(!r.ok)throw new Error(body.error||'Could not load decisions');if(active){setDetail(body);setError('');}}).catch(e=>{if(active)setError(e.message)});return()=>{active=false};},[reelId,refreshToken]);
-  if(error)return <div className="error">{error}</div>;
-  if(!detail)return <p>Loading the saved plan and decisions…</p>;
+  const [detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState<ApiError|null>(null);
+  const [reload,setReload]=useState(0);
+  useEffect(()=>{
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function load() {
+      try {
+        const body = await api<Detail>(`/reels/${reelId}/details`,{signal:controller.signal});
+        if (!body?.reel || !Array.isArray(body.shots) || !Array.isArray(body.calls) ||
+            !Array.isArray(body.jobs) || !Array.isArray(body.reservations) ||
+            !Array.isArray(body.events) || !Array.isArray(body.shotEvents)) {
+          throw new ApiError('The workspace received an unexpected response.',200,'unexpected');
+        }
+        if (!controller.signal.aborted) { setDetail(body); setError(null); }
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        const failure = cause instanceof ApiError ? cause : new ApiError('Could not load reel details.',0,'connection');
+        setError(failure);
+        if (failure.retryable) timer = setTimeout(()=>void load(),5000);
+      }
+    }
+    void load();
+    return ()=>{controller.abort();clearTimeout(timer);};
+  },[reelId,refreshToken,reload]);
+  const refreshNotice = error && <div className="error progress-error" role="status">
+    <strong>Reel details could not be refreshed</strong>
+    <p>{error.message}</p>
+    {detail&&<p>Showing the last loaded details.</p>}
+    {error.retryable&&<p>Reel details will refresh automatically.</p>}
+    <button onClick={()=>setReload(n=>n+1)}>Refresh details</button>
+  </div>;
+  if(!detail)return refreshNotice||<p>Loading the saved plan and decisions…</p>;
   const latest=detail.shots.filter(s=>!detail.shots.some(other=>other.ordinal===s.ordinal&&other.version>s.version));
   const failedJob = reelStatus === 'needs_person'
     ? detail.jobs.filter(job => job.status === 'needs_person').at(-1)
     : undefined;
   const failure = failedJob && reelFailure(failedJob, detail.calls);
   return <div className="decision-details">
-    {failure&&<div className="error progress-error" role="alert">
+    {refreshNotice}
+    {!error&&failure&&<div className="error progress-error" role="alert">
       <strong>{failure.title}</strong><p>{failure.description}</p><p>{failure.action}</p>
-      {failure.canRetry&&failedJob.id&&<button disabled={busy} onClick={()=>action(async()=>{
-        const response=await fetch(`/api/jobs/${failedJob.id}/retry`,{method:'POST',credentials:'include'});
-        if(!response.ok){const body=await response.json();throw new Error(body.error||'Could not retry this reel');}
-      })}>Retry reel</button>}
+      {failure.canRetry&&failedJob.id&&<button disabled={busy} onClick={()=>action(()=>post(`/jobs/${failedJob.id}/retry`))}>Retry reel</button>}
     </div>}
     <div className="decision-heading"><div><h3>Why this product was selected</h3><p>{detail.reel.selection?.reason||'Reason unavailable'}</p></div>{detail.reel.selection?.score!=null&&<div className="score">{detail.reel.selection.score}<small>score / 100</small></div>}</div>
     <div className="decision-heading"><div><h3>Workflow progress</h3>
@@ -137,8 +164,8 @@ export function DecisionDetails({reelId,reelStatus,comments,setComments,action,b
         </details>
         {(shot.status==='complete'||canGenerate)&&<div className="redo">
           <input value={comments[shot.id]||''} onChange={e=>setComments({...comments,[shot.id]:e.target.value})} placeholder="Comment on this shot or describe the movement you want" aria-label={`Comment on shot ${shot.ordinal}`}/>
-          {shot.status==='complete'&&<button disabled={busy||!comments[shot.id]?.trim()} onClick={()=>action(async()=>{const r=await fetch(`/api/shots/${shot.id}/redo`,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({comment:comments[shot.id],idempotencyKey:crypto.randomUUID()})});if(!r.ok){const body=await r.json();throw new Error(body.error||'Redo failed');}})}>Redo shot</button>}
-          {canGenerate&&<button disabled={busy||!comments[shot.id]?.trim()} onClick={()=>action(async()=>{const r=await fetch(`/api/shots/${shot.id}/fresh-generation`,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({comment:comments[shot.id],idempotencyKey:crypto.randomUUID()})});if(!r.ok){const body=await r.json();throw new Error(body.error||'Could not start a fresh generation');}})}>{shot.status==='complete'?'Try Hugging Face again':'Start a fresh generation'}</button>}
+          {shot.status==='complete'&&<button disabled={busy||!!error||!comments[shot.id]?.trim()} onClick={()=>action(()=>post(`/shots/${shot.id}/redo`,{comment:comments[shot.id],idempotencyKey:crypto.randomUUID()}))}>Redo shot</button>}
+          {canGenerate&&<button disabled={busy||!!error||!comments[shot.id]?.trim()} onClick={()=>action(()=>post(`/shots/${shot.id}/fresh-generation`,{comment:comments[shot.id],idempotencyKey:crypto.randomUUID()}))}>{shot.status==='complete'?'Try Hugging Face again':'Start a fresh generation'}</button>}
         </div>}
       </article>;
     })}

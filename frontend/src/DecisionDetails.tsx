@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { reelFailure } from './reel-failure';
 
 type Shot = {id:string;ordinal:number;version:number;status:string;plan:any;decision:any;actual_mode:string|null;critic:any;comment:string|null;asset_id:string|null;progress:any};
 type Detail = {reel:any;shots:Shot[];reservations:any[];events:any[];calls:any[];sourceAssetId:string|null;jobs:any[];shotEvents:any[]};
@@ -49,16 +50,26 @@ export function QuotaPanel({budgets,quotas,refresh,canManageBudget,saveLimits}:{
 }
 
 // Per-reel explainability panel: fetch saved shot versions/events/calls and expose targeted redo actions.
-export function DecisionDetails({reelId,comments,setComments,action,busy,refreshToken}:{reelId:string;comments:Record<string,string>;setComments:(v:Record<string,string>)=>void;action:(fn:()=>Promise<unknown>)=>void;busy:boolean;refreshToken:string}) {
+export function DecisionDetails({reelId,reelStatus,comments,setComments,action,busy,refreshToken}:{reelId:string;reelStatus:string;comments:Record<string,string>;setComments:(v:Record<string,string>)=>void;action:(fn:()=>Promise<unknown>)=>void;busy:boolean;refreshToken:string}) {
   const [detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState('');
   useEffect(()=>{let active=true;fetch(`/api/reels/${reelId}/details`,{credentials:'include'}).then(async r=>{const body=await r.json();if(!r.ok)throw new Error(body.error||'Could not load decisions');if(active){setDetail(body);setError('');}}).catch(e=>{if(active)setError(e.message)});return()=>{active=false};},[reelId,refreshToken]);
   if(error)return <div className="error">{error}</div>;
   if(!detail)return <p>Loading the saved plan and decisions…</p>;
   const latest=detail.shots.filter(s=>!detail.shots.some(other=>other.ordinal===s.ordinal&&other.version>s.version));
+  const failedJob = reelStatus === 'needs_person'
+    ? detail.jobs.filter(job => job.status === 'needs_person').at(-1)
+    : undefined;
+  const failure = failedJob && reelFailure(failedJob, detail.calls);
   return <div className="decision-details">
+    {failure&&<div className="error progress-error" role="alert">
+      <strong>{failure.title}</strong><p>{failure.description}</p><p>{failure.action}</p>
+      {failure.canRetry&&failedJob.id&&<button disabled={busy} onClick={()=>action(async()=>{
+        const response=await fetch(`/api/jobs/${failedJob.id}/retry`,{method:'POST',credentials:'include'});
+        if(!response.ok){const body=await response.json();throw new Error(body.error||'Could not retry this reel');}
+      })}>Retry reel</button>}
+    </div>}
     <div className="decision-heading"><div><span className="eyebrow">PLANNER AGENT</span><h3>Why this product was selected</h3><p>{detail.reel.selection?.reason||'Reason unavailable'}</p></div><div className="score">{detail.reel.selection?.score??'—'}<small>score / 100</small></div></div>
-    <div className="decision-heading"><div><span className="eyebrow">WORKFLOW</span><h3>What happened</h3><p>Planner → Director → Budget recommendation → budget gate → media → Critic → review</p><p>Current product state: <strong>{detail.reel.status.replaceAll('_',' ')}</strong> · Human review: <strong>{detail.reel.review_status}</strong></p></div></div>
-    {detail.reel.status==='needs_person'&&detail.jobs.filter(j=>j.status==='needs_person').map((j,i)=><div className="error progress-error" key={i}><strong>Paused and needs attention</strong><p>{j.error||'This reel needs attention before work can continue.'}</p><p>For an uncertain Hugging Face call, the provider may have generated a clip even though the app did not receive it. Retry below starts a fresh generation and may use additional provider quota.</p></div>)}
+    <div className="decision-heading"><div><span className="eyebrow">WORKFLOW</span><h3>What happened</h3><p>Planner → Director → Budget recommendation → budget gate → media → Critic → review</p><p>Current product state: <strong>{reelStatus.replaceAll('_',' ')}</strong> · Human review: <strong>{detail.reel.review_status}</strong></p></div></div>
     {latest.map(shot=>{
       const versions=detail.shots.filter(s=>s.ordinal===shot.ordinal);
       const shotReservations=detail.reservations.filter(r=>r.id.startsWith(shot.id+':i2v:'));
@@ -67,7 +78,7 @@ export function DecisionDetails({reelId,comments,setComments,action,busy,refresh
       const generated=calls.some(c=>c.call_key.includes(':'+shot.id+':')&&c.operation==='image_to_video'&&c.status==='succeeded');
       const critic=shot.critic?.result;
       const warning=shot.critic?.warning;
-      const canGenerate=versions.at(-1)?.id===shot.id&&((shot.status!=='complete'&&detail.reel.status==='needs_person')||(shot.status==='complete'&&detail.reel.status==='complete'&&shot.decision?.mode==='video'));
+      const canGenerate=versions.at(-1)?.id===shot.id&&((shot.status!=='complete'&&reelStatus==='needs_person'&&shot.decision?.mode==='video'&&failure?.canRetry===false)||(shot.status==='complete'&&reelStatus==='complete'&&shot.decision?.mode==='video'));
       const waiting=shot.progress?.stage==='waiting_provider'||(shotEvents.some(e=>e.outcome==='waiting')&&!shotReservations.length&&shot.status!=='complete');
       const gate=shotReservations.some(r=>r.status==='reserved')?'Approved · budget reserved':shotReservations.some(r=>r.status==='consumed')?'Approved · usage recorded':shotReservations.length?'Released · no usage charged':waiting?'Waiting · provider capacity busy':shotEvents.some(e=>e.outcome==='denied')?'Not approved · reservation denied':shot.decision?.mode==='cheap_motion'?'Not needed · still-photo motion':warning?'Not recorded · see fallback reason':'Not recorded';
       return <article className="detail-shot" key={shot.id}>

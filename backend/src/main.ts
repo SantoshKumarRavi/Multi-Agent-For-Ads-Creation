@@ -156,7 +156,7 @@ class Api {
           WHERE c.tenant_id=$1 AND (c.call_key LIKE $1 || ':' || $2 || ':%' OR c.call_key LIKE $1 || ':' || $3 || ':planner:%'
           OR EXISTS(SELECT 1 FROM shots s WHERE s.tenant_id=c.tenant_id AND s.reel_id=$2 AND c.call_key LIKE $1 || ':' || s.id || ':%')) ORDER BY c.created_at`,[user.tenant_id,reelId,reel.batch_id]);
         const [source]=await db.query("SELECT id FROM assets WHERE tenant_id=$1 AND reel_id=$2 AND kind='source' ORDER BY created_at DESC LIMIT 1",[user.tenant_id,reelId]);
-        const jobs=await db.query('SELECT kind,status,attempts,error,created_at FROM jobs WHERE tenant_id=$1 AND reel_id=$2 ORDER BY created_at',[user.tenant_id,reelId]);
+        const jobs=await db.query('SELECT id,kind,status,attempts,error,created_at FROM jobs WHERE tenant_id=$1 AND reel_id=$2 ORDER BY created_at',[user.tenant_id,reelId]);
         const shotEvents=await db.query(`SELECT e.shot_id,e.stage,e.state,e.message,e.created_at FROM shot_events e JOIN shots s ON s.id=e.shot_id AND s.tenant_id=e.tenant_id WHERE e.tenant_id=$1 AND s.reel_id=$2 ORDER BY e.id DESC LIMIT 60`,[user.tenant_id,reelId]);
         for (const call of calls) if(call.error) call.error=String(call.error).replace(/[A-Za-z0-9+/=]{160,}/g,'[binary data omitted]').slice(0,500);
         return send({reel,shots:versions,reservations,events,calls,sourceAssetId:source?.id??null,jobs,shotEvents});
@@ -275,7 +275,14 @@ class Api {
         const id=idSchema.parse(route.split('/')[2]);
         const [previous]=await db.query("SELECT error FROM jobs WHERE id=$1 AND tenant_id=$2 AND status='needs_person'",[id,user.tenant_id]);
         if(previous && /uncertain provider|needs reconciliation|reconcile before/i.test(previous.error||'')) throw new HttpException('This generation has an uncertain provider result. Open the unfinished hero shot and use Start a fresh generation to request a new attempt.',409);
-        const [job]=await db.query("UPDATE jobs SET status='queued',error=NULL WHERE id=$1 AND tenant_id=$2 AND status='needs_person' RETURNING *",[id,user.tenant_id]);
+        const job=await db.transaction(async tx=>{
+          const [queued]=await tx.query(`UPDATE jobs SET status='queued',error=NULL,available_at=now(),manual_retries=manual_retries+1
+            WHERE id=$1 AND tenant_id=$2 AND status='needs_person' RETURNING reel_id,batch_id`,[id,user.tenant_id]);
+          if (!queued) return null;
+          if (queued.reel_id) await tx.query("UPDATE reels SET status='queued',error=NULL WHERE id=$1 AND tenant_id=$2 AND status='needs_person'",[queued.reel_id,user.tenant_id]);
+          await tx.query("UPDATE batches SET status='running',error=NULL WHERE id=$1 AND tenant_id=$2 AND status='needs_person'",[queued.batch_id,user.tenant_id]);
+          return queued;
+        });
         if(!job) throw new HttpException('Job not available to retry',404); return send({ok:true});
       }
       if (method === 'GET' && /^\/assets\/[^/]+$/.test(route)) {

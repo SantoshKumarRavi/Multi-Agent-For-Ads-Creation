@@ -52,7 +52,7 @@ export class Calls {
   }
   private async runCall<T>(spec: CallSpec, perform: (attempt: number, context: {
     requestId?: string; startedAt: number; saveRequestId: (requestId: string) => Promise<void>;
-  }) => Promise<{ value: T; outputUnits?: object; requestId?: string }>, traceId: string): Promise<T> {
+  }) => Promise<{ value: T; outputUnits?: object; requestId?: string }>, traceId: string, manualRetry = false): Promise<T> {
     for (let attempt = 1; attempt <= this.config.PROVIDER_MAX_ATTEMPTS; attempt++) {
       const key = spec.tenant + ':' + spec.key + ':' + attempt;
       let id = randomUUID();
@@ -66,7 +66,20 @@ export class Calls {
         const [old] = await this.db.query('SELECT * FROM ai_calls WHERE call_key=$1', [key]);
         if (old.status === 'succeeded') return old.response as T;
         if (old.status === 'retryable') continue;
-        if (old.status === 'failed') throw new Error(old.error || 'Previous provider failure');
+        if (old.status === 'failed') {
+          const jobId = spec.context?.jobId;
+          if (!manualRetry && spec.safeRetry && jobId && /^Provider returned HTTP (429|5\d{2})\b/.test(old.error || '')) {
+            const [job] = await this.db.query('SELECT manual_retries FROM jobs WHERE tenant_id=$1 AND id=$2',[spec.tenant,jobId]);
+            if (job?.manual_retries > 0) {
+              const [recovered] = await this.db.query(`SELECT response FROM ai_calls
+                WHERE tenant_id=$1 AND job_id=$2 AND starts_with(call_key,$3) AND status='succeeded'
+                ORDER BY created_at DESC LIMIT 1`,[spec.tenant,jobId,spec.tenant+':'+spec.key+':manual-retry:']);
+              if (recovered) return recovered.response as T;
+              return this.runCall<T>({...spec,key:spec.key+':manual-retry:'+job.manual_retries},perform,traceId,true);
+            }
+          }
+          throw new Error(old.error || 'Previous provider failure');
+        }
         if (!spec.resumeSubmitted || old.status !== 'started' || !old.request_id) {
           throw new AmbiguousCall('Provider outcome needs reconciliation for ' + spec.operation + '. Existing call will be preserved.');
         }

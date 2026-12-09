@@ -69,9 +69,11 @@ export class Calls {
         if (old.status === 'failed') {
           const error = old.error || 'Previous provider failure';
           const rateLimited = /^Provider returned HTTP 429\b/.test(error);
+          // A user can retry a rejected Gemini request after the server configuration has been corrected.
+          const geminiRejected = spec.provider === 'gemini' && /^Provider returned HTTP 400\b/.test(error);
           const switchModel = rateLimited && spec.rateLimit === 'switch-model';
           const jobId = spec.context?.jobId;
-          if (!manualRetry && spec.safeRetry && jobId && (rateLimited || /^Provider returned HTTP 5\d{2}\b/.test(error))) {
+          if (!manualRetry && spec.safeRetry && jobId && (geminiRejected || rateLimited || /^Provider returned HTTP 5\d{2}\b/.test(error))) {
             const [job] = await this.db.query('SELECT manual_retries FROM jobs WHERE tenant_id=$1 AND id=$2',[spec.tenant,jobId]);
             if (job?.manual_retries > 0) {
               const [recovered] = await this.db.query(`SELECT response FROM ai_calls
@@ -109,11 +111,12 @@ export class Calls {
         if (!(e instanceof ProviderError) && Number.isInteger(status) && status >= 400 && status <= 599) {
           let detail = '';
           if (spec.provider === 'gemini' && status === 400) {
-            if (/user location|country or region|location is not supported/i.test(e.message)) detail = ' (Gemini does not support this server location)';
+            if (/user location|country or region|location is not supported|unsupported (?:server )?(?:location|region)/i.test(e.message)) detail = ' (Gemini does not support this server location)';
             else if (/api.key|API_KEY_INVALID/i.test(e.message)) detail = ' (Gemini rejected the API key)';
             else if (/response.schema|responseschema|response_json_schema|invalid schema/i.test(e.message)) detail = ' (Gemini rejected the structured response schema)';
             else if (/billing|paid tier|free tier/i.test(e.message)) detail = ' (check Gemini billing and tier settings)';
-            appLog.warn('ai.gemini_request_rejected',{operation:spec.operation,reason:detail||'unknown',jobId:c.jobId});
+            else if (/model.{0,90}(?:not found|not supported|not available|not enabled)/i.test(e.message)) detail = ' (Gemini rejected the selected model)';
+            appLog.warn('ai.gemini_request_rejected',{operation:spec.operation,model:spec.model,reason:detail||'unknown',jobId:c.jobId,reelId:c.reelId});
           }
           e = new ProviderError('Provider returned HTTP ' + status + detail, status);
         }

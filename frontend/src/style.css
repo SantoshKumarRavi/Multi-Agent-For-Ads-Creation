@@ -6,6 +6,7 @@
 .decision-details{min-width:0;display:flex;flex-direction:column;gap:14px}
 .decision-heading{display:flex;justify-content:space-between;gap:16px;padding:16px;border:1px solid #e5ede3;border-radius:10px;background:#f9fbf7}
 .decision-heading h3{margin:6px 0}.decision-heading p,.detail-shot p{font-size:13px;margin-top:7px;overflow-wrap:anywhere}
+.workflow-steps{display:grid;gap:7px;margin:10px 0;font-size:13px}.workflow-steps>div{display:flex;gap:6px 12px;flex-wrap:wrap}.workflow-steps dt{font-weight:700}.workflow-steps dd{margin:0}
 .score{min-width:64px;text-align:center;color:#3e6947;font-size:24px;font-weight:700}.score small{display:block;color:#829386;font-size:10px;white-space:nowrap}
 .detail-shot{padding:16px;border:1px solid #e4ebe2;border-radius:10px;background:#fff;min-width:0}.detail-shot .shot-top{margin-bottom:10px}.detail-shot b{color:#405747}
 .decision-block,.raw-evidence{margin-top:12px;padding:13px;background:#f4f8f1;border-radius:8px}.decision-block.gate{background:#f3f6f7}.decision-block strong{display:block;margin-top:7px;font-size:14px}.fallback,.quota-error{color:#a06048}

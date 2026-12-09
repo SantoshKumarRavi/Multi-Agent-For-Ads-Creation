@@ -2,11 +2,38 @@ import { useEffect, useState } from 'react';
 import { reelFailure } from './reel-failure';
 
 type Shot = {id:string;ordinal:number;version:number;status:string;plan:any;decision:any;actual_mode:string|null;critic:any;comment:string|null;asset_id:string|null;progress:any};
-type Detail = {reel:any;shots:Shot[];reservations:any[];events:any[];calls:any[];sourceAssetId:string|null;jobs:any[];shotEvents:any[]};
+type Detail = {reel:any;shots:Shot[];reservations:any[];events:any[];calls:any[];sourceAssetId:string|null;jobs:any[];shotEvents:any[];claimsReviews?:any[]};
 // Small formatting helpers keep labels consistent across shot history, budgets, and provider-call details.
 const mode = (value:string|null|undefined) => value==='video'?'AI image-to-video':value==='cheap_motion'?'Still-photo motion':value||'Not recorded';
 const value = (n:any) => n===null||n===undefined?'Unavailable':Number.isFinite(Number(n))?Number(n).toFixed(Number(n)%1?2:0):String(n);
 const time = (v:any) => v?new Date(v).toLocaleString():'Not recorded';
+
+function workflowSteps(detail:Detail, shots:Shot[], reelStatus:string) {
+  const manual = detail.reel.manual_selection || detail.reel.selection?.reason === 'Selected by the workspace';
+  const state = (operations:string[], fallback='Not reached') => {
+    const call = detail.calls.filter(c=>operations.includes(c.operation)).at(-1);
+    if (!call) return fallback;
+    if (call.status === 'succeeded') return 'Provider call completed';
+    if (call.status === 'failed' || call.status === 'uncertain') return reelStatus==='queued' ? 'Retry queued' : 'Stopped';
+    if (call.status === 'retryable') return 'Waiting for retry';
+    return 'In progress';
+  };
+  const review = detail.claimsReviews?.at(-1);
+  const reviewState = state(['claims_reviewer','director_refinement']);
+  const finished = shots.filter(s=>s.status==='complete').length;
+  return [
+    ['Planner', manual ? 'Skipped · product selected in the workspace'
+      : detail.calls.some(c=>c.operation==='planner'&&c.status==='succeeded') ? 'Complete · product selected by the Planner'
+      : 'Product selected · no Planner call recorded'],
+    ['Director', shots.length ? `Complete · ${shots.length} shot plans saved` : state(['director'],reelStatus==='directing'?'In progress':'Not reached')],
+    ['Product claims review', reviewState==='In progress'||reviewState==='Waiting for retry'||reviewState==='Stopped' ? reviewState
+      : review?.status==='pass' ? 'Passed' : review?.status==='revise' ? 'Changes requested' : review?.status==='uncertain' ? 'Uncertain'
+      : reviewState==='Provider call completed' ? 'Awaiting a recorded review decision' : reviewState],
+    ['Budget Agent', shots.length&&shots.every(s=>s.decision?.mode) ? 'Complete · shot recommendations saved' : state(['budget'])],
+    ['Shot production', reelStatus==='making'||reelStatus==='waiting_provider'||finished ? `${finished} of ${shots.length} shots finished` : 'Not reached'],
+    ['Reel assembly', reelStatus==='complete' ? 'Complete · preview ready' : finished&&finished===shots.length ? 'Waiting for final assembly' : 'Not reached'],
+  ];
+}
 
 // Reusable display/editor for internal caps; parent supplies the save callback so API work stays centralized.
 function BudgetCard({budget:b,editing,save}:{budget:any;editing:boolean;save:(scope:string,seconds:number,credits:number)=>Promise<void>}) {
@@ -68,8 +95,11 @@ export function DecisionDetails({reelId,reelStatus,comments,setComments,action,b
         if(!response.ok){const body=await response.json();throw new Error(body.error||'Could not retry this reel');}
       })}>Retry reel</button>}
     </div>}
-    <div className="decision-heading"><div><span className="eyebrow">PLANNER AGENT</span><h3>Why this product was selected</h3><p>{detail.reel.selection?.reason||'Reason unavailable'}</p></div><div className="score">{detail.reel.selection?.score??'—'}<small>score / 100</small></div></div>
-    <div className="decision-heading"><div><span className="eyebrow">WORKFLOW</span><h3>What happened</h3><p>Planner → Director → Budget recommendation → budget gate → media → Critic → review</p><p>Current product state: <strong>{reelStatus.replaceAll('_',' ')}</strong> · Human review: <strong>{detail.reel.review_status}</strong></p></div></div>
+    <div className="decision-heading"><div><h3>Why this product was selected</h3><p>{detail.reel.selection?.reason||'Reason unavailable'}</p></div>{detail.reel.selection?.score!=null&&<div className="score">{detail.reel.selection.score}<small>score / 100</small></div>}</div>
+    <div className="decision-heading"><div><h3>Workflow progress</h3>
+      <dl className="workflow-steps">{workflowSteps(detail,latest,reelStatus).map(([step,status])=><div key={step}><dt>{step}</dt><dd>{status}</dd></div>)}</dl>
+      {reelStatus==='complete'&&<p>Human review <strong>{detail.reel.review_status}</strong></p>}
+    </div></div>
     {latest.map(shot=>{
       const versions=detail.shots.filter(s=>s.ordinal===shot.ordinal);
       const shotReservations=detail.reservations.filter(r=>r.id.startsWith(shot.id+':i2v:'));
@@ -112,6 +142,11 @@ export function DecisionDetails({reelId,reelStatus,comments,setComments,action,b
         </div>}
       </article>;
     })}
-    <details className="shot-history"><summary>View Planner, Director and Budget agent calls</summary>{detail.calls.filter(c=>['planner','director','budget'].includes(c.operation)).map((c,i)=><p key={i}>{c.operation} · {c.model} · {c.status} · attempt {c.attempt} · {value(c.duration_ms)} ms · {c.cost_usd==null?'cost unavailable':`$${c.cost_usd}`} · {time(c.created_at)}</p>)}</details>
+    <details className="shot-history"><summary>View workflow and provider history</summary>
+      {detail.jobs.map(j=><p key={j.id}><b>{j.kind} job</b> · {j.status.replaceAll('_',' ')} · {j.attempts} run attempt(s){j.error?` · ${j.error}`:''}</p>)}
+      {detail.claimsReviews?.map((review,i)=><p key={i}><b>Claims review</b> · {review.status} · {(review.tool_calls||[]).map((tool:any)=>tool.name+' '+tool.status).join(', ')} · {time(review.created_at)}</p>)}
+      {detail.calls.length===0&&<p>No provider calls recorded yet.</p>}
+      {detail.calls.map(c=><p key={c.call_key}><b>{c.operation.replaceAll('_',' ')}</b> · {c.provider} · {c.model} · {c.status} · attempt {c.attempt} · {value(c.duration_ms)} ms · {c.cost_usd==null?'cost unavailable':`$${c.cost_usd}`} · {time(c.created_at)}{c.error?` · ${c.error}`:''}</p>)}
+    </details>
   </div>;
 }

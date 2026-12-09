@@ -140,6 +140,7 @@ export class Workflow {
     const source = await this.media.source(tenant,reel,p);
     const aspect = await this.media.photoAspect(source);
     await this.db.query("UPDATE reels SET status='making' WHERE id=$1 AND tenant_id=$2",[reel,tenant]);
+    const context = {runId,jobId,batchId:batch,reelId:reel};
     for (const shot of await this.currentShots(tenant,reel)) {
       if (shot.status === 'complete' && shot.asset_id) {
         if(shot.progress?.state==='needs_person') await reportProgress(this.db,tenant,shot.id,'complete','Reusing this completed shot while the remaining reel work resumes.','complete');
@@ -148,7 +149,7 @@ export class Workflow {
       await reportProgress(this.db,tenant,shot.id,'planning','Preparing the shot and its product reference.');
       if (shot.version > 1 && shot.comment && !shot.decision?.fresh_generation) {
         await reportProgress(this.db,tenant,shot.id,'planning','Director is revising this shot using your comment.');
-        shot.plan = await this.agents.revise(tenant,shot.id,shot.plan,shot.comment,{title:p.title,price:p.price,currency:p.currency,facts:p.facts},p.model_selections?.director);
+        shot.plan = await this.agents.revise(tenant,shot.id,shot.plan,shot.comment,{title:p.title,price:p.price,currency:p.currency,facts:p.facts},p.model_selections?.director,{...context,shotId:shot.id,shotVersion:shot.version,graphNode:'director_revision'});
         await this.db.query('UPDATE shots SET plan=$1 WHERE id=$2 AND tenant_id=$3',[JSON.stringify(shot.plan),shot.id,tenant]);
       }
       let visual = ''; let mode = 'cheap_motion'; let critic: any = null; let warning = '';
@@ -160,9 +161,9 @@ export class Workflow {
       if (shot.decision.mode === 'video' && configured) {
         for (let attempt=0;attempt<2;attempt++) {
           try {
-            visual = await this.media.genuine(tenant,reel,shot,source,attempt,videoModel,subject);
+            visual = await this.media.genuine(tenant,reel,shot,source,attempt,videoModel,subject,context);
             await reportProgress(this.db,tenant,shot.id,'critic','Checking generated frames against the original product photo.');
-            critic = await this.media.critic(tenant,reel,shot,p,source,visual,attempt,p.model_selections?.critic);
+            critic = await this.media.critic(tenant,reel,shot,p,source,visual,attempt,p.model_selections?.critic,context);
             if (critic.verdict === 'pass') { mode = 'video'; break; }
             warning = `Critic ${critic.verdict}: ${critic.explanation}`; visual = '';
           } catch (error) {
@@ -178,7 +179,7 @@ export class Workflow {
         visual = `${source}.${shot.id}.motion.mp4`;
         photoMove = await this.media.cheap(source,visual,shot.plan.durationSeconds,subject);
       }
-      const composed = await this.media.composeShot(tenant,reel,shot,visual);
+      const composed = await this.media.composeShot(tenant,reel,shot,visual,context);
       const asset = await this.media.asset(tenant,reel,shot.id,'shot',composed,{mode,critic,warning,photo_move:photoMove,source_asset:source});
       await this.db.query("UPDATE shots SET status='complete',asset_id=$1,actual_mode=$2,critic=$3 WHERE id=$4 AND tenant_id=$5",[asset,mode,JSON.stringify({result:critic,warning}),shot.id,tenant]);
       await reportProgress(this.db,tenant,shot.id,'complete','Shot complete. Waiting for final reel assembly.','complete');

@@ -131,8 +131,11 @@ class Api {
       // Reel detail combines decisions, provider calls, quota events, jobs, shot versions, and stage history for review.
       if (method === 'GET' && /^\/reels\/[^/]+\/details$/.test(route)) {
         const reelId=idSchema.parse(route.split('/')[2]);
-        const [reel]=await db.query(`SELECT r.id,r.batch_id,r.product_id,r.selection,r.status,r.review_status,p.title,p.price,p.currency
-          FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id WHERE r.id=$1 AND r.tenant_id=$2`,[reelId,user.tenant_id]);
+        const [reel]=await db.query(`SELECT r.id,r.batch_id,r.product_id,r.selection,r.status,r.review_status,p.title,p.price,p.currency,
+            b.product_ids IS NOT NULL AS manual_selection
+          FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id
+          JOIN batches b ON b.id=r.batch_id AND b.tenant_id=r.tenant_id
+          WHERE r.id=$1 AND r.tenant_id=$2`,[reelId,user.tenant_id]);
         if(!reel) throw new HttpException('Reel not found',404);
         const versions=await db.query('SELECT id,ordinal,version,plan,decision,status,asset_id,actual_mode,critic,comment,progress FROM shots WHERE tenant_id=$1 AND reel_id=$2 ORDER BY ordinal,version',[user.tenant_id,reelId]);
         const reservations=await db.query(`SELECT res.id,res.seconds,res.credits,res.status FROM reservations res
@@ -140,13 +143,15 @@ class Api {
         const events=await db.query(`SELECT e.reservation_id,e.outcome,e.reason,e.details,e.created_at FROM budget_events e
           WHERE e.tenant_id=$1 AND EXISTS(SELECT 1 FROM shots s WHERE s.tenant_id=e.tenant_id AND s.reel_id=$2 AND e.reservation_id LIKE s.id || ':i2v:%') ORDER BY e.created_at`,[user.tenant_id,reelId]);
         const calls=await db.query(`SELECT c.call_key,c.provider,c.model,c.operation,c.status,c.attempt,c.input_units,c.output_units,c.duration_ms,c.cost_usd,c.cost_source,c.error,c.created_at,c.trace_id,c.run_id,c.job_id,c.batch_id,c.reel_id,c.shot_id,c.shot_version,c.graph_node,c.agent_name,c.prompt_version,c.prompt_hash FROM ai_calls c
-          WHERE c.tenant_id=$1 AND (c.call_key LIKE $1 || ':' || $2 || ':%' OR c.call_key LIKE $1 || ':' || $3 || ':planner:%'
+          WHERE c.tenant_id=$1 AND (c.reel_id=$2 OR c.call_key LIKE $1 || ':' || $2 || ':%' OR c.call_key LIKE $1 || ':' || $3 || ':planner:%'
           OR EXISTS(SELECT 1 FROM shots s WHERE s.tenant_id=c.tenant_id AND s.reel_id=$2 AND c.call_key LIKE $1 || ':' || s.id || ':%')) ORDER BY c.created_at`,[user.tenant_id,reelId,reel.batch_id]);
         const [source]=await db.query("SELECT id FROM assets WHERE tenant_id=$1 AND reel_id=$2 AND kind='source' ORDER BY created_at DESC LIMIT 1",[user.tenant_id,reelId]);
         const jobs=await db.query('SELECT id,kind,status,attempts,error,created_at FROM jobs WHERE tenant_id=$1 AND reel_id=$2 ORDER BY created_at',[user.tenant_id,reelId]);
+        const claimsReviews=await db.query(`SELECT status,tool_calls,review_round,job_id,created_at
+          FROM agent_events WHERE tenant_id=$1 AND reel_id=$2 AND task='review_shot_plan' ORDER BY created_at`,[user.tenant_id,reelId]);
         const shotEvents=await db.query(`SELECT e.shot_id,e.stage,e.state,e.message,e.created_at FROM shot_events e JOIN shots s ON s.id=e.shot_id AND s.tenant_id=e.tenant_id WHERE e.tenant_id=$1 AND s.reel_id=$2 ORDER BY e.id DESC LIMIT 60`,[user.tenant_id,reelId]);
         for (const call of calls) if(call.error) call.error=String(call.error).replace(/[A-Za-z0-9+/=]{160,}/g,'[binary data omitted]').slice(0,500);
-        return send({reel,shots:versions,reservations,events,calls,sourceAssetId:source?.id??null,jobs,shotEvents});
+        return send({reel,shots:versions,reservations,events,calls,sourceAssetId:source?.id??null,jobs,shotEvents,claimsReviews});
       }
       if (method === 'GET' && /^\/shots\/[^/]+\/generated$/.test(route)) {
         const shotId=idSchema.parse(route.split('/')[2]);

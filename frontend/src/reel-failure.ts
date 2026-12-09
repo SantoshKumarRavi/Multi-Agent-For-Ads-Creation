@@ -42,6 +42,15 @@ export function reelFailure(job: {id:string; error?:string|null}, calls: Failure
     };
   }
   const title = stage ? stage + ' stopped' : 'Reel paused';
+  if (failed?.provider === 'gemini' && http === '400') {
+    const reason = /\(([^()]+)\)$/.exec(error)?.[1];
+    return {
+      title,
+      description: `Google Gemini rejected the ${stage?.toLowerCase() || 'workflow'} request (HTTP 400).${reason ? ' Reason recorded: '+reason+'.' : ' The saved response has no more specific reason.'}${failed.operation === 'director' ? ' Shot planning stopped before video generation.' : ''}`,
+      action: 'Retry reel sends a fresh request to Gemini.',
+      canRetry: true,
+    };
+  }
   if (provider && http && (http === '429' || http.startsWith('5'))) {
     const reason = http === '429' ? 'rate-limited the request' : 'could not process the request';
     return {

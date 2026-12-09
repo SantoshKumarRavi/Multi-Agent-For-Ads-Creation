@@ -17,6 +17,12 @@ For the supervised demo, `render.yaml` defines a single free Docker web service 
 
 ## Current status
 
+### December 9 Half Zip planning retry
+
+The Half Zip Director stalled after three Gemini HTTP 503 responses. The previous retry replayed the terminal provider error, and the UI incorrectly showed advice for an uncertain video submission. The updated reel card names the failed step and provider and offers a contextual action. Explicit retry opens a bounded attempt series for safe provider calls after a transient error and preserves prior attempts and successful results.
+
+Render backend commit `df7b1cb` and the matching Vercel frontend were released. The build and all 23 tests passed. In production Chrome, the Half Zip card reported the Director failure. The card's retry generated a new successful Director call and the same reel completed. Its 12.02-second portrait preview loaded and played in Chrome. Testing was scoped to Half Zip.
+
 ### December 9 product motion and narration
 
 Backend commit `971f0b8` is live on Render in Oregon. The video prompt selects a single camera move from the product title, photo proportions, and shot number. Retries vary the direction and generated footage still goes through the visual critic. Photo mode uses an eased camera movement with a safe margin and records the selected move on the shot asset. The Docker image bundles the same Piper voice as the Windows setup for ElevenLabs HTTP 402, with eSpeak NG as the last fallback. The image build synthesizes a test WAV with the pinned Piper model.

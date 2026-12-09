@@ -166,6 +166,32 @@ test('429 retries are capped and successful calls are reused',async()=>{
     await assert.rejects(()=>calls.run({...spec,key:'timeout'},async()=>{submits++;return {value:{ok:true}};}),AmbiguousCall); assert.equal(submits,1);
   } finally {await f.db.close();}
 });
+test('manual retry reattempts a transient planning failure and preserves its history and recovered result',async()=>{
+  const f=await fixture({PROVIDER_MAX_ATTEMPTS:'3'});
+  try {
+    const user=await f.user('manual_retry_brand');
+    const catalog=await new Catalog(f.db).csv(user.tenant_id,'id,title,price,image_url,currency\n1,Half Zip,2,https://example.com/a.jpg,USD','retry');
+    const batch=randomUUID(),job=randomUUID();
+    await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key) VALUES($1,$2,$3,$4)',[batch,user.tenant_id,catalog.id,'retry']);
+    await f.db.query("INSERT INTO jobs(id,tenant_id,batch_id,kind) VALUES($1,$2,$3,'batch')",[job,user.tenant_id,batch]);
+    const calls=new Calls(f.db,f.config,async()=>{});
+    const spec={tenant:user.tenant_id,key:'plan',provider:'gemini',model:'test',operation:'director',safeRetry:true,context:{jobId:job}};
+    let requests=0;
+    const fail=async()=>{requests++;throw new ProviderError('Provider returned HTTP 503',503);};
+    await assert.rejects(()=>calls.run(spec,fail),/HTTP 503/);
+    await assert.rejects(()=>calls.run(spec,fail),/HTTP 503/);
+    assert.equal(requests,3);
+    await f.db.query('UPDATE jobs SET manual_retries=1 WHERE id=$1',[job]);
+    await assert.rejects(()=>calls.run({...spec,safeRetry:false},fail),/HTTP 503/);
+    assert.equal(requests,3);
+    assert.equal(await calls.run(spec,async()=>{requests++;return {value:'ad plan'};}),'ad plan');
+    await f.db.query('UPDATE jobs SET manual_retries=2 WHERE id=$1',[job]);
+    assert.equal(await calls.run(spec,fail),'ad plan');
+    assert.equal(requests,4);
+    const rows=await f.db.query('SELECT status FROM ai_calls WHERE tenant_id=$1 AND job_id=$2 ORDER BY created_at',[user.tenant_id,job]);
+    assert.deepEqual(rows.map(row=>row.status),['retryable','retryable','failed','succeeded']);
+  } finally { await f.db.close(); }
+});
 // Replay test: interrupted workflow work reuses stored selection and completed shots instead of regenerating them.
 test('LangGraph replay retains completed product selection and shot assets',async()=>{
   const f=await fixture(); try {

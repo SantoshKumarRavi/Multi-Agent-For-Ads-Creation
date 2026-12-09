@@ -17,6 +17,10 @@ For the supervised demo, `render.yaml` defines a single free Docker web service 
 
 ## Current status
 
+### December 9 reel details refresh recovery
+
+The Vercel frontend built from commit `fd060da` validates API responses before parsing JSON. Reel details remain visible through temporary read failures and refresh automatically. In an isolated Chrome check the page retained saved details through an HTML 503, an HTML 200, and malformed JSON before recovering. In production Chrome the new frontend loaded the existing Frontpack reel and showed all three shots complete. Verification did not start a reel or use any model quota.
+
 ### December 9 Slides recovery and workflow history
 
 Production backend commit `19fd569` and its Vercel frontend allow a manual retry of saved Gemini HTTP 400 errors and show the recorded stage state, provider attempts, and claims review tool outcomes. Older 400 records with only a status explicitly say that no specific reason was retained. The build and 23 automated tests passed.

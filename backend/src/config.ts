@@ -16,6 +16,7 @@ export const configSchema = z.object({
   MEDIA_DIR: z.string().default('./media'), WORKER_CONCURRENCY: positive(2),
   WORKER_ENABLED: z.string().default('true'), FREE_TIER_CONFIRMED: z.string().default('false'),
   GEMINI_API_KEY: z.string().default(''), GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  GEMINI_FALLBACK_MODEL: z.string().trim().default('gemini-3.1-flash-lite'),
   OPENROUTER_API_KEY: z.string().default(''), OPENROUTER_ENABLED: z.enum(['true', 'false']).default('false'),
   HF_TOKEN: z.string().default(''), HF_SPACE_ID: z.string().default(''),
   FAL_ENABLED: z.enum(['true', 'false']).default('false'), FAL_KEY: z.string().default(''),

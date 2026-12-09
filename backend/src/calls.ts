@@ -25,7 +25,7 @@ export async function checked(response: Response) {
   return response;
 }
 export type CallContext = { runId?: string; jobId?: string; batchId?: string; reelId?: string; shotId?: string; shotVersion?: number; graphNode?: string; agentName?: string; promptHash?: string };
-export type CallSpec = { tenant: string; key: string; provider: string; model: string; operation: string; inputUnits?: object; promptVersion?: string; safeRetry?: boolean; resumeSubmitted?: boolean; context?: CallContext };
+export type CallSpec = { tenant: string; key: string; provider: string; model: string; operation: string; inputUnits?: object; promptVersion?: string; safeRetry?: boolean; resumeSubmitted?: boolean; rateLimit?: 'switch-model' | 'fail-fast'; context?: CallContext };
 // Provider-call ledger instantiated once at startup and shared by every AI/media adapter.
 export class Calls {
   constructor(private db: Database, private config: Config, private sleep = delay) {}
@@ -67,18 +67,22 @@ export class Calls {
         if (old.status === 'succeeded') return old.response as T;
         if (old.status === 'retryable') continue;
         if (old.status === 'failed') {
+          const error = old.error || 'Previous provider failure';
+          const rateLimited = /^Provider returned HTTP 429\b/.test(error);
+          const switchModel = rateLimited && spec.rateLimit === 'switch-model';
           const jobId = spec.context?.jobId;
-          if (!manualRetry && spec.safeRetry && jobId && /^Provider returned HTTP (429|5\d{2})\b/.test(old.error || '')) {
+          if (!manualRetry && spec.safeRetry && jobId && (rateLimited || /^Provider returned HTTP 5\d{2}\b/.test(error))) {
             const [job] = await this.db.query('SELECT manual_retries FROM jobs WHERE tenant_id=$1 AND id=$2',[spec.tenant,jobId]);
             if (job?.manual_retries > 0) {
               const [recovered] = await this.db.query(`SELECT response FROM ai_calls
                 WHERE tenant_id=$1 AND job_id=$2 AND starts_with(call_key,$3) AND status='succeeded'
                 ORDER BY created_at DESC LIMIT 1`,[spec.tenant,jobId,spec.tenant+':'+spec.key+':manual-retry:']);
               if (recovered) return recovered.response as T;
-              return this.runCall<T>({...spec,key:spec.key+':manual-retry:'+job.manual_retries},perform,traceId,true);
+              if (!switchModel) return this.runCall<T>({...spec,key:spec.key+':manual-retry:'+job.manual_retries},perform,traceId,true);
             }
           }
-          throw new Error(old.error || 'Previous provider failure');
+          if (rateLimited && spec.rateLimit) throw new ProviderError(error,429);
+          throw new Error(error);
         }
         if (!spec.resumeSubmitted || old.status !== 'started' || !old.request_id) {
           throw new AmbiguousCall('Provider outcome needs reconciliation for ' + spec.operation + '. Existing call will be preserved.');
@@ -114,7 +118,7 @@ export class Calls {
           e = new ProviderError('Provider returned HTTP ' + status + detail, status);
         }
         const rejected = e instanceof ProviderError && e.status === 429;
-        const canRetry = attempt < this.config.PROVIDER_MAX_ATTEMPTS && (e instanceof BeforeSubmissionError || rejected || (spec.safeRetry && e instanceof ProviderError && e.status >= 500)) && (!(e instanceof ProviderError) || e.retryAfterMs<=60000);
+        const canRetry = attempt < this.config.PROVIDER_MAX_ATTEMPTS && (e instanceof BeforeSubmissionError || (rejected && !spec.rateLimit) || (spec.safeRetry && e instanceof ProviderError && e.status >= 500)) && (!(e instanceof ProviderError) || e.retryAfterMs<=60000);
         const ambiguous = !(e instanceof ProviderError) && !(e instanceof BeforeSubmissionError) && !spec.safeRetry;
         const message=e.message.replace(/[A-Za-z0-9+/=]{160,}/g,'[binary data omitted]').slice(0,1000);
         await this.db.query('UPDATE ai_calls SET status=$1,duration_ms=$2,error=$3 WHERE id=$4',

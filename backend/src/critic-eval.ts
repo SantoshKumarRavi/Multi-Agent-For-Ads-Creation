@@ -54,7 +54,7 @@ const db=await new Database().open(config);
 try{
   const [user]=await db.query('SELECT tenant_id FROM users WHERE username=$1',[process.env.TEST_USER_A_USERNAME]);
   if(!user)throw new Error('Run npm run seed first so the evaluator can use a tenant-scoped call ledger.');
-  const evalConfig={...config,PROVIDER_MAX_ATTEMPTS:1,PROVIDER_TIMEOUT_MS:60_000};
+  const evalConfig={...config,GEMINI_FALLBACK_MODEL:'',PROVIDER_MAX_ATTEMPTS:1,PROVIDER_TIMEOUT_MS:60_000};
   const agents=new Agents(evalConfig,new Calls(db,evalConfig)), runId=randomUUID(), results:CriticEvalCaseResult[]=[];
   const modelChoice=process.env.CRITIC_EVAL_MODEL||`gemini:${config.GEMINI_MODEL}`;
   const delayMs=Math.max(0,Number(process.env.CRITIC_EVAL_DELAY_MS??5000));

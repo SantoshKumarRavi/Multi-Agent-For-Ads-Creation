@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Workflow as WorkflowIcon, Clapperboard, LayoutDashboard, Library, Wallet, LogOut, Plus, RefreshCw, Sparkles, Upload, Check, X, Play, Download, ChevronDown, AlertCircle } from 'lucide-react';
 import { DecisionDetails, QuotaPanel } from './DecisionDetails';
 import { reelFailure } from './reel-failure';
+import { api, ApiError, post } from './api';
 import './style.css';
 
 type Data = {catalogs:any[],batches:any[],reels:any[],shots:any[],jobs:any[],logs:any[],budgets:any[],providerQuotas:any[],readiness:{missing:string[],videoMissing:string[],canRender:boolean,canGenerateVideo:boolean}};
@@ -26,18 +27,11 @@ type ModelLibrary = {
   media: { video: string; narration: string; captions: string };
 };
 
-class ApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
-}
-
-// Shared browser API client: sends the session cookie, decodes JSON, and raises backend errors for action handlers.
-async function api(url:string, init:RequestInit={}) { const r=await fetch('/api'+url,{credentials:'include',...init,headers:{'Content-Type':'application/json',...(init.headers||{})}}); const data=await r.json(); if(!r.ok) throw new ApiError(data.error||'Request failed',r.status); return data; }
-// Convenience wrapper for JSON POST actions such as login, import, batch, review, redo, and limits.
-const post=(url:string,body:unknown={})=>api(url,{method:'POST',body:JSON.stringify(body)});
 // Root screen owns session, dashboard state, selected tab/catalog, and shared action/error state.
 function App() {
   // Local React state mirrors the authenticated user and latest server snapshot; the DB remains the source of truth.
   const [me,setMe]=useState<any>(null),[data,setData]=useState<Data|null>(null),[tab,setTab]=useState('overview'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[authMode,setAuthMode]=useState<'login'|'register'>('login');
+  const [dashboardError,setDashboardError]=useState('');
   const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[brand,setBrand]=useState('');
   const [catalog,setCatalog]=useState(''),[expanded,setExpanded]=useState(''),[comments,setComments]=useState<Record<string,string>>({});
   const pendingBatches = useRef(new Map<string, { key: string; models: ModelSelection; productIds?: string[]; videoModel?: string }>());
@@ -93,7 +87,7 @@ function App() {
       try {
         await post('/batches', { catalogId: catalog, idempotencyKey: submission.key, models: submission.models, productIds: submission.productIds, videoModel: submission.videoModel });
       } catch (error) {
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500) pendingBatches.current.delete(catalog);
+        if (error instanceof ApiError && error.kind === 'http' && error.status >= 400 && error.status < 500) pendingBatches.current.delete(catalog);
         throw error;
       }
       pendingBatches.current.delete(catalog);
@@ -102,9 +96,21 @@ function App() {
   }
 
   // Read persisted dashboard state; optional quota refresh forces a provider snapshot update.
-  async function refresh(forceQuota=false){ try { const value=await api(forceQuota?'/dashboard?refreshQuota=1':'/dashboard'); setData(value); setCatalog(old=>old||value.catalogs[0]?.id||''); } catch(e){setError((e as Error).message);} }
+  async function refresh(forceQuota=false) {
+    try {
+      const value = await api<Data>(forceQuota?'/dashboard?refreshQuota=1':'/dashboard');
+      if (!value || !Array.isArray(value.catalogs) || !Array.isArray(value.reels)) {
+        throw new ApiError('The workspace received an unexpected response.',200,'unexpected');
+      }
+      setData(value);
+      setCatalog(old=>old||value.catalogs[0]?.id||'');
+      setDashboardError('');
+    } catch (error) {
+      setDashboardError((error as Error).message);
+    }
+  }
   // On first mount, restore an existing cookie session; no session means the auth form is shown.
-  useEffect(()=>{ api('/me').then(setMe).catch(()=>{}); },[]);
+  useEffect(()=>{ api('/me').then(setMe).catch((error:ApiError)=>{if(error.status!==401)setError(error.message);}); },[]);
   // Once signed in, load dashboard state and poll persisted progress; clean up polling when user changes/unmounts.
   useEffect(()=>{ if(!me)return; void refresh(); const timer=setInterval(()=>void refresh(),5000); return ()=>clearInterval(timer); },[me]);
   useEffect(() => {
@@ -139,6 +145,7 @@ function App() {
   return <div className="app"><aside className="sidebar"><div className="brand"><div className="brand-mark"><Clapperboard size={19}/></div><div><strong>grapes</strong><small>CREATIVE STUDIO</small></div></div><div className="workspace"><span className="avatar">{me.brand[0]?.toUpperCase()}</span><div><strong>{me.brand}</strong><small>Brand workspace</small></div><ChevronDown size={16}/></div><div className="nav-label">WORKSPACE</div><nav><button className={tab==='overview'?'active':''} onClick={()=>setTab('overview')}><LayoutDashboard size={18}/> Overview</button><button className={tab==='catalog'?'active':''} onClick={()=>setTab('catalog')}><Library size={18}/> Catalog</button><button className={tab==='reels'?'active':''} onClick={()=>setTab('reels')}><Clapperboard size={18}/> Reels <span>{reels.length}</span></button><button className={tab==='workflow'?'active':''} onClick={()=>setTab('workflow')}><WorkflowIcon size={18}/> Workflow</button><button className={tab==='quota'?'active':''} onClick={()=>setTab('quota')}><Wallet size={18}/> Budget &amp; quota</button></nav><div className="side-bottom"><div className="side-note"><Sparkles size={19}/><strong>Made for motion.</strong><p>Your creative team, ready when you are.</p></div><button onClick={()=>void action(async()=>{await post('/logout');setMe(null);setData(null);setCatalog('');setProductList(undefined);setProductIds([]);setProductQuery('');pendingBatches.current.clear();setSelectedModels({});setModelLibrary(null);setModelQuery('');setVideoChoice('');})}><LogOut size={17}/> Sign out</button></div></aside>
   <main><header><div className="breadcrumbs">Workspace <span>/</span> {tab==='overview'?'Overview':tab==='catalog'?'Catalog':tab==='quota'?'Budget & quota':tab==='workflow'?'Workflow':'Reels'}</div><div className="header-right"><span className="live"><i/> LIVE WORKSPACE</span><div className="user-avatar">{me.username[0]?.toUpperCase()}</div></div></header><div className="content">
   {error&&<div className="error banner"><AlertCircle size={17}/> {error}<button onClick={()=>setError('')}>×</button></div>}
+  {dashboardError&&<div className="error banner" role="status">Workspace updates are temporarily unavailable. {dashboardError} {data&&'Showing the last loaded workspace.'}</div>}
   {tab==='overview'&&<><div className="heading"><div><div className="eyebrow">YOUR CREATIVE WORKSPACE</div><h1>Let’s make something <em>move.</em></h1><p>From product catalog to short-form stories, all in one place.</p></div><button className="primary" onClick={()=>setTab('catalog')}><Plus size={17}/> New batch</button></div>
   <div className="hero"><div><div className="hero-label"><Sparkles size={15}/> YOUR AI CREATIVE TEAM</div><h2>From product photo<br/>to <i>scroll-stopping reel.</i></h2><p>Import your catalog, let your agents plan the story, then review the final cut.</p><button onClick={()=>setTab('catalog')}>Get started <span>↗</span></button></div><div className="hero-art"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="art-card art-back"><span>THE PLAN</span><i/><i/><i/></div><div className="art-card art-front"><div className="play-icon"><Play fill="currentColor" size={20}/></div><span>YOUR NEXT REEL</span><div className="wave">▂ ▃ ▅ ▃ ▇ ▄ ▆ ▃ ▅ ▂</div></div><div className="spark spark-one">✳</div><div className="spark spark-two">✦</div></div></div>
   <div className="section-heading"><div><h2>Studio at a glance</h2><p>Everything happening in your workspace.</p></div><span className="subtle">Updates automatically</span></div><div className="stats"><Stat label="CATALOGS" value={data?.catalogs.length||0} hint="Imported collections" icon={<Library/>}/><Stat label="REELS CREATED" value={complete} hint="Ready for your review" icon={<Clapperboard/>}/><Stat label="GENUINE VIDEO" value={genuine} hint="Reels with a generated shot" icon={<Sparkles/>}/><Stat label="IN PROGRESS" value={reels.filter(r=>!['complete','needs_person'].includes(r.status)).length} hint="Products in the pipeline" icon={<RefreshCw/>}/></div>

@@ -17,6 +17,12 @@ For the supervised demo, `render.yaml` defines a single free Docker web service 
 
 ## Current status
 
+### December 9 Slides recovery and workflow history
+
+Production backend commit `19fd569` and its Vercel frontend allow a manual retry of saved Gemini HTTP 400 errors and show the recorded stage state, provider attempts, and claims review tool outcomes. Older 400 records with only a status explicitly say that no specific reason was retained. The build and 23 automated tests passed.
+
+In production Chrome, the Slides panel showed manual selection, a failed Director, and a Budget Agent that had not yet run. Retrying from the panel made a fresh Director request, then recorded claims review, budget, all three shots, and assembly. The first generated hero was rejected for adding wheels. The accepted retry was used in the final reel. The 12.02-second portrait video played in Chrome. No other reel was retried.
+
 ### December 9 Half Zip planning retry
 
 The Half Zip Director stalled after three Gemini HTTP 503 responses. The previous retry replayed the terminal provider error, and the UI incorrectly showed advice for an uncertain video submission. The updated reel card names the failed step and provider and offers a contextual action. Explicit retry opens a bounded attempt series for safe provider calls after a transient error and preserves prior attempts and successful results.

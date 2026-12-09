@@ -1,0 +1,14 @@
+{
+  "version": "critic-gates-v1",
+  "min_total_cases": 32,
+  "min_per_slice": 6,
+  "max_false_accept_rate": 0,
+  "max_false_reject_rate": 0.15,
+  "max_uncertain_rate": 0.15,
+  "required_slices": ["unchanged", "colour", "shape", "logo", "printed_text"],
+  "baseline": {
+    "max_false_accept_rate_increase": 0,
+    "max_false_reject_rate_increase": 0.05,
+    "max_uncertain_rate_increase": 0.05
+  }
+}

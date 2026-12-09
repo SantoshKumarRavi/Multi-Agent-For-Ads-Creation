@@ -24,3 +24,9 @@ export async function providerQuotas(db:Database,config:Config,forceRefresh=fals
     {provider:'piper',unit:'local compute',source:'local',remaining:null,note:'Local voice generation uses no cloud voice credits.'},
   ];
 }
+
+export function quotaIsExhausted(quota: { remaining?: unknown; runsRemaining?: unknown; stale?: boolean; refreshError?: unknown }) {
+  if (quota.stale || quota.refreshError) return false;
+  return [quota.remaining, quota.runsRemaining].some(value =>
+    (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number(value) <= 0);
+}

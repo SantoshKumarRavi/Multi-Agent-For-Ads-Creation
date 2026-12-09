@@ -15,6 +15,15 @@ export const stores = { default: 'https://mock.shop/api' };
 // Catalog service instantiated by main.ts; both import routes normalize into the same persisted product model.
 export class Catalog {
   constructor(private db: Database) {}
+  async addProduct(tenant: string, name: string, product: {
+    title: string; price: number; currency: string; image_url: string; description: string;
+  }, catalogId?: string) {
+    const previous = catalogId ? await this.db.query(`SELECT p.facts FROM products p JOIN catalogs c ON c.id=p.catalog_id
+      WHERE c.id=$1 AND c.tenant_id=$2 AND p.tenant_id=$2 ORDER BY p.id`, [catalogId,tenant]) : [];
+    if (catalogId && !previous.length) throw new HttpException('Catalog not found',404);
+    const newProduct = { ...product, source_id: `manual:${digest(JSON.stringify(product))}` };
+    return this.save(tenant,name,'manual',[...previous.map(row => row.facts),newProduct]);
+  }
   // Shared import sink: validate/normalize rows, remove duplicate source IDs, fingerprint, and persist idempotently.
   async save(tenant: string, name: string, source: string, input: unknown[]) {
     const products = input.map(p => productSchema.parse(p));
@@ -36,12 +45,22 @@ export class Catalog {
     let rows: Record<string,string>[];
     try { rows = parse(text, { columns: true, skip_empty_lines: true, trim: true, bom: true, max_record_size: 100000 }); }
     catch { throw new HttpException('Invalid CSV. Use title,price,image_url,currency,tags columns.', 400); }
-    return this.save(tenant, name, 'csv', rows.map((r, i) => ({
-      source_id: r.id || r.source_id || String(i + 1), title: r.title, price: r.price,
-      currency: r.currency || 'USD', image_url: r.image_url || r.image,
-      tags: (r.tags || '').split('|').filter(Boolean), compare_at_price: r.compare_at_price || null,
-      created_at: r.created_at || null, description: r.description || '',
-    })));
+    if (rows.length < 1 || rows.length > 100) throw new HttpException('Import a CSV with 1–100 product rows', 400);
+    const products = rows.map((r, i) => {
+      if (!r.price) throw new HttpException(`Product row ${i + 1}: Price is required`, 400);
+      const row = productSchema.safeParse({
+        source_id: r.id || r.source_id || String(i + 1), title: r.title, price: r.price,
+        currency: r.currency?.toUpperCase() || 'USD', image_url: r.image_url || r.image,
+        tags: (r.tags || '').split('|').filter(Boolean), compare_at_price: r.compare_at_price || null,
+        created_at: r.created_at || null, description: r.description || '',
+      });
+      if (!row.success) {
+        const details = row.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join(', ');
+        throw new HttpException(`Product row ${i + 1}: ${details}`, 400);
+      }
+      return row.data;
+    });
+    return this.save(tenant, name, 'csv', products);
   }
   // Fetch at most 100 products using the allowlisted mock.shop endpoint and its cursor pagination.
   async mock(tenant: string, store: keyof typeof stores) {

@@ -1,0 +1,16 @@
+trigger: none
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - task: NodeTool@0
+    displayName: Install Node.js 22
+    inputs:
+      versionSpec: '22.x'
+  - script: sudo apt-get update && sudo apt-get install -y ffmpeg
+    displayName: Install FFmpeg
+  - script: npm ci && npm run build && npm test
+    displayName: Build and run automated checks
+  - script: docker build --tag grapes:ci .
+    displayName: Build the Linux container

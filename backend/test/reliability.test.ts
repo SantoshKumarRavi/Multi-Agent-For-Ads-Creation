@@ -155,14 +155,54 @@ test('connection errors before submission retry safely and do not create uncerta
 test('429 retries are capped and successful calls are reused',async()=>{
   const f=await fixture(); try {
     const user=await f.user('retry_brand'), waits:number[]=[]; const calls=new Calls(f.db,f.config,async ms=>{waits.push(ms)}); let n=0;
-    const spec={tenant:user.tenant_id,key:'test',provider:'fake',model:'fake',operation:'render'};
+    const spec={tenant:user.tenant_id,key:'test',provider:'fake',model:'fake',operation:'render',promptVersion:'sha256:short-hash',context:{runId:'run',jobId:'job',batchId:'batch',reelId:'reel',shotId:'shot',shotVersion:2,graphNode:'critic',agentName:'visual_critic',promptHash:'full-hash'}};
     const out=await calls.run(spec,async()=>{n++;if(n<3)throw new ProviderError('rate limited',429,2000);return {value:{ok:true}};});
     assert.equal(out.ok,true);assert.equal(n,3);assert.ok(waits.every(ms=>ms>=2000));
     const repeated=await calls.run(spec,async()=>{throw new Error('must not rerun');}); assert.equal(repeated.ok,true);
+    const [logged]=await f.db.query('SELECT run_id,job_id,batch_id,reel_id,shot_id,shot_version,graph_node,agent_name,prompt_version,prompt_hash FROM ai_calls WHERE call_key=$1',[user.tenant_id+':test:1']);
+    assert.deepEqual(logged,{run_id:'run',job_id:'job',batch_id:'batch',reel_id:'reel',shot_id:'shot',shot_version:2,graph_node:'critic',agent_name:'visual_critic',prompt_version:'sha256:short-hash',prompt_hash:'full-hash'});
     let failed=0; await assert.rejects(()=>calls.run({...spec,key:'always-429'},async()=>{failed++;throw new ProviderError('rate limited',429);}),/rate limited/); assert.equal(failed,3);
     let submits=0; await assert.rejects(()=>calls.run({...spec,key:'timeout'},async()=>{submits++;throw new Error('socket timeout');}),AmbiguousCall);
     await assert.rejects(()=>calls.run({...spec,key:'timeout'},async()=>{submits++;return {value:{ok:true}};}),AmbiguousCall); assert.equal(submits,1);
   } finally {await f.db.close();}
+});
+test('manual retry reattempts a transient planning failure and preserves its history and recovered result',async()=>{
+  const f=await fixture({PROVIDER_MAX_ATTEMPTS:'3'});
+  try {
+    const user=await f.user('manual_retry_brand');
+    const catalog=await new Catalog(f.db).csv(user.tenant_id,'id,title,price,image_url,currency\n1,Half Zip,2,https://example.com/a.jpg,USD','retry');
+    const batch=randomUUID(),job=randomUUID();
+    await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key) VALUES($1,$2,$3,$4)',[batch,user.tenant_id,catalog.id,'retry']);
+    await f.db.query("INSERT INTO jobs(id,tenant_id,batch_id,kind) VALUES($1,$2,$3,'batch')",[job,user.tenant_id,batch]);
+    const calls=new Calls(f.db,f.config,async()=>{});
+    const spec={tenant:user.tenant_id,key:'plan',provider:'gemini',model:'test',operation:'director',safeRetry:true,context:{jobId:job}};
+    let requests=0;
+    const fail=async()=>{requests++;throw new ProviderError('Provider returned HTTP 503',503);};
+    await assert.rejects(()=>calls.run(spec,fail),/HTTP 503/);
+    await assert.rejects(()=>calls.run(spec,fail),/HTTP 503/);
+    assert.equal(requests,3);
+    await f.db.query('UPDATE jobs SET manual_retries=1 WHERE id=$1',[job]);
+    await assert.rejects(()=>calls.run({...spec,safeRetry:false},fail),/HTTP 503/);
+    assert.equal(requests,3);
+    assert.equal(await calls.run(spec,async()=>{requests++;return {value:'ad plan'};}),'ad plan');
+    await f.db.query('UPDATE jobs SET manual_retries=2 WHERE id=$1',[job]);
+    assert.equal(await calls.run(spec,fail),'ad plan');
+    assert.equal(requests,4);
+    const rows=await f.db.query('SELECT status FROM ai_calls WHERE tenant_id=$1 AND job_id=$2 ORDER BY created_at',[user.tenant_id,job]);
+    assert.deepEqual(rows.map(row=>row.status),['retryable','retryable','failed','succeeded']);
+    const legacy={...spec,key:'legacy-director'};
+    const rejected=async()=>{requests++;throw new ProviderError('Provider returned HTTP 400',400);};
+    await f.db.query('UPDATE jobs SET manual_retries=0 WHERE id=$1',[job]);
+    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
+    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
+    assert.equal(requests,5);
+    await f.db.query('UPDATE jobs SET manual_retries=1 WHERE id=$1',[job]);
+    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
+    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
+    assert.equal(requests,6);
+    await f.db.query('UPDATE jobs SET manual_retries=2 WHERE id=$1',[job]);
+    assert.equal(await calls.run(legacy,async()=>({value:'recovered plan'})),'recovered plan');
+  } finally { await f.db.close(); }
 });
 // Replay test: interrupted workflow work reuses stored selection and completed shots instead of regenerating them.
 test('LangGraph replay retains completed product selection and shot assets',async()=>{
@@ -171,21 +211,26 @@ test('LangGraph replay retains completed product selection and shot assets',asyn
     const csv='id,title,price,image_url,currency\n'+Array.from({length:5},(_,i)=>`${i},Product ${i},10,https://example.com/${i}.jpg,USD`).join('\n');
     const catalog=await cat.csv(user.tenant_id,csv,'test'); const batch=randomUUID();
     await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key) VALUES($1,$2,$3,$4)',[batch,user.tenant_id,catalog.id,'key']);
-    let selections=0,directions=0,makes=0,interrupted=true;
-    const fakeAgents:any={planner:async(_t:string,_b:string,ps:any[])=>{selections++;return {selected:ps.map(p=>({productId:p.id,score:80,reason:'Photo and listed price'}))};},director:async()=>{directions++;return {shots:['hook','hero','cta'].map((type,i)=>({type,durationSeconds:[3,5,4][i],visual:'Show product',onScreenText:'Explore',voiceOver:'Explore'}))};},budget:async()=>({decisions:[1,2,3].map(ordinal=>({ordinal,mode:'cheap_motion',reason:'Use still'}))}),revise:async(_t:string,_id:string,plan:any)=>({...plan,onScreenText:'Revised'})};
-    const fakeMedia:any={source:async()=>'/source',materialize:async(v:string)=>v,cheap:async()=>{makes++},composeShot:async(_t:string,_r:string,s:any)=>{if(s.ordinal===2 && interrupted){interrupted=false;throw new Error('simulated process interruption');}return '/'+s.id;},asset:async(t:string,r:string,s:string|null,kind:string,file:string)=>{const id=randomUUID();await f.db.query('INSERT INTO assets(id,tenant_id,reel_id,shot_id,kind,path,checksum,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id,t,r,s,kind,file,'sha','{}']);return id},assemble:async()=>'/reel'};
+    let selections=0,directions=0,makes=0,reviews=0,refinements=0,interrupted=true;
+    const fakeAgents:any={planner:async(_t:string,_b:string,ps:any[])=>{selections++;return {selected:ps.map(p=>({productId:p.id,score:80,reason:'Photo and listed price'}))};},director:async()=>{directions++;return {shots:['hook','hero','cta'].map((type,i)=>({type,durationSeconds:[3,5,4][i],visual:'Show product',onScreenText:'Explore',voiceOver:'Explore'}))};},reviewClaims:async()=>{reviews++;return {review:{verdict:reviews===1?'revise':'pass',findings:[1,2,3].map(ordinal=>({ordinal,status:reviews===1&&ordinal===2?'unsupported':'supported',issue:reviews===1&&ordinal===2?'Unsupported claim':''})),summary:'Reviewed against supplied facts'},toolCalls:[{name:'get_product_facts',arguments:{},status:'succeeded',durationMs:1},{name:'get_shot_plans',arguments:{},status:'succeeded',durationMs:1}]};},refineShots:async(_t:string,_r:string,_p:any,shots:any[])=>{refinements++;return shots.map(s=>s.plan);},budget:async()=>({decisions:[1,2,3].map(ordinal=>({ordinal,mode:'cheap_motion',reason:'Use still'}))}),revise:async(_t:string,_id:string,plan:any)=>({...plan,onScreenText:'Revised'})};
+    const fakeMedia:any={source:async()=>'/source',photoAspect:async()=>1,materialize:async(v:string)=>v,cheap:async()=>{makes++},composeShot:async(_t:string,_r:string,s:any)=>{if(s.ordinal===2 && interrupted){interrupted=false;throw new Error('simulated process interruption');}return '/'+s.id;},asset:async(t:string,r:string,s:string|null,kind:string,file:string)=>{const id=randomUUID();await f.db.query('INSERT INTO assets(id,tenant_id,reel_id,shot_id,kind,path,checksum,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id,t,r,s,kind,file,'sha','{}']);return id},assemble:async()=>'/reel'};
     const graph=new Workflow(f.db,f.config,fakeAgents,new Budget(f.db,f.config),fakeMedia);
     await graph.batch(user.tenant_id,batch);await graph.batch(user.tenant_id,batch);assert.equal(selections,1);
     const reels=await f.db.query('SELECT * FROM reels WHERE batch_id=$1',[batch]);assert.equal(reels.length,5);
     const reel=reels[0].id;
-    await assert.rejects(()=>graph.reel(user.tenant_id,batch,reel),/simulated process interruption/);
+    const reelJobId=randomUUID();
+    await assert.rejects(()=>graph.reel(user.tenant_id,batch,reel,reelJobId),/simulated process interruption/);
+    assert.equal(reviews,2);assert.equal(refinements,1);
     const [saved]=await f.db.query('SELECT asset_id FROM shots WHERE reel_id=$1 AND ordinal=1',[reel]);
     assert.ok(saved.asset_id);
-    await graph.reel(user.tenant_id,batch,reel);
+    await graph.reel(user.tenant_id,batch,reel,reelJobId);
+    assert.equal(reviews,3);
     const before=await f.db.query('SELECT ordinal,asset_id FROM shots WHERE reel_id=$1 ORDER BY ordinal',[reel]);
-    await graph.reel(user.tenant_id,batch,reel);
+    await graph.reel(user.tenant_id,batch,reel,reelJobId);
     const after=await f.db.query('SELECT ordinal,asset_id FROM shots WHERE reel_id=$1 ORDER BY ordinal',[reel]);
-    assert.equal(directions,1);assert.equal(makes,4);assert.deepEqual(after,before);assert.equal(after[0].asset_id,saved.asset_id);
+    assert.equal(directions,1);assert.equal(reviews,4);assert.equal(refinements,1);assert.equal(makes,4);assert.deepEqual(after,before);assert.equal(after[0].asset_id,saved.asset_id);
+    const delegationRows=await f.db.query('SELECT id,tool_calls FROM agent_events WHERE tenant_id=$1 AND reel_id=$2',[user.tenant_id,reel]);
+    assert.equal(delegationRows.length,2);assert.deepEqual(delegationRows[0].tool_calls.map((tool:any)=>tool.name),['get_product_facts','get_shot_plans']);
     const [original]=await f.db.query('SELECT * FROM shots WHERE reel_id=$1 AND ordinal=2',[reel]);
     await f.db.query('INSERT INTO shots(id,tenant_id,reel_id,ordinal,version,plan,decision,comment) VALUES($1,$2,$3,2,2,$4,$5,$6)',[randomUUID(),user.tenant_id,reel,JSON.stringify(original.plan),JSON.stringify(original.decision),'Change the text']);
     await graph.reel(user.tenant_id,batch,reel);

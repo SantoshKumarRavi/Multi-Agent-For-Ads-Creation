@@ -90,3 +90,7 @@ Regenerated `frontend/public/sample-reel.mp4` with the clean single-template pro
 ## Production state recheck · December 25, 2026
 
 The existing Vercel domain and sample MP4 return HTTP 200. The existing Render API health route also returned HTTP 200, but this is not proof of the new catalog-template code. Anonymous `/api/me` returned 401 and `/api/register` returned 403, so hosted sign-up is closed. PR #4 merged the deterministic FFmpeg template flow, built-in sample catalog, product artwork and Render Blueprint settings into GitHub main. The live Render service still needs a Blueprint sync and workflow verification; do not invite merchants to render until a fresh production registration, sample render, approval, feed download and unauthenticated MP4 fetch all pass.
+
+## Production preview refresh · December 25, 2026
+
+Vercel deployment `dpl_DKZVU1UAhLxi5RKDCQDyPNjyn6H1` is READY at `https://catalog-to-reels.vercel.app/`. Anonymous checks returned HTTP 200 for the landing page, MP4 sample, and new synthetic product art. The deployed frontend keeps `VITE_WORKSPACE_ENABLED=false` because the Render API still responds 403 to registration. This deployment refreshes the sample assets and truthful preview copy; it does not make the hosted workflow interactive. Backend PR #4 and UI asset PR #5 are merged to GitHub main. No Render API key, deploy hook, or browser-dashboard session is available in this environment to sync the Blueprint. The production release gate remains open.

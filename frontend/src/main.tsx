@@ -208,7 +208,7 @@ function App() {
                 </div>
               )}
             </div>
-            <p className="sample-note">The public video above is a synthetic example. Create a workspace to import the sample catalog or your own Shopify CSV and run the actual preview, approval, and feed workflow. Product videos use FFmpeg; no AI or paid media APIs are called.</p>
+            <p className="sample-note">{workspaceAvailable?'The public video above is a synthetic example. Create a workspace to import the sample catalog or your own Shopify CSV and run the actual preview, approval, and feed workflow. Product videos use FFmpeg; no AI or paid media APIs are called.':'The video above is a synthetic example. The catalog-template workspace will open after the hosted backend release is verified.'}</p>
           </div>
         </div>
         {workspaceAvailable ? (

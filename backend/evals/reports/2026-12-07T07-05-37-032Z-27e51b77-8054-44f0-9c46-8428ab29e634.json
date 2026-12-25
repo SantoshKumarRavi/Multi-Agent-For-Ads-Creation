@@ -1,0 +1,278 @@
+{
+  "runId": "27e51b77-8054-44f0-9c46-8428ab29e634",
+  "datasetId": "synthetic-product-identity-v1",
+  "model": "gemini-3.8-flash",
+  "promptHash": "1e56ef3ca586707cf597423c918078112b74b6523aebfeaa62e8436e2bd0993d",
+  "provenance": "Authored synthetic vector images rendered locally; no customer or third-party product images.",
+  "createdAt": "2026-12-07T07:05:37.031Z",
+  "metrics": {
+    "total_cases": 32,
+    "valid_outputs": 0,
+    "errors": 32,
+    "false_accepts": 0,
+    "false_accept_rate": 1,
+    "false_rejects": 0,
+    "false_reject_rate": 1,
+    "uncertain": 0,
+    "uncertain_rate": 0,
+    "slices": {
+      "unchanged": {
+        "count": 8,
+        "changed_recall": null,
+        "pass_rate": 0
+      },
+      "colour": {
+        "count": 6,
+        "changed_recall": 0,
+        "pass_rate": null
+      },
+      "shape": {
+        "count": 6,
+        "changed_recall": 0,
+        "pass_rate": null
+      },
+      "logo": {
+        "count": 6,
+        "changed_recall": 0,
+        "pass_rate": null
+      },
+      "printed_text": {
+        "count": 6,
+        "changed_recall": 0,
+        "pass_rate": null
+      }
+    }
+  },
+  "releaseDecision": "BLOCK",
+  "releaseReasons": [
+    "32 cases had model/provider/schema errors.",
+    "False-accept rate 1 exceeds 0.",
+    "False-reject rate 1 exceeds 0.15."
+  ],
+  "failedCases": [
+    {
+      "id": "same-01",
+      "expected": "pass",
+      "slice": "unchanged",
+      "actual": "error",
+      "error": "The operation was aborted due to timeout"
+    },
+    {
+      "id": "same-02",
+      "expected": "pass",
+      "slice": "unchanged",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "same-03",
+      "expected": "pass",
+      "slice": "unchanged",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "same-04",
+      "expected": "pass",
+      "slice": "unchanged",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "same-05",
+      "expected": "pass",
+      "slice": "unchanged",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "same-06",
+      "expected": "pass",
+      "slice": "unchanged",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "same-07",
+      "expected": "pass",
+      "slice": "unchanged",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "same-08",
+      "expected": "pass",
+      "slice": "unchanged",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "color-01",
+      "expected": "fail",
+      "slice": "colour",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "color-02",
+      "expected": "fail",
+      "slice": "colour",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "color-03",
+      "expected": "fail",
+      "slice": "colour",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "color-04",
+      "expected": "fail",
+      "slice": "colour",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "color-05",
+      "expected": "fail",
+      "slice": "colour",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "color-06",
+      "expected": "fail",
+      "slice": "colour",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "shape-01",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "shape-02",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "shape-03",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "shape-04",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "shape-05",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "shape-06",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "logo-01",
+      "expected": "fail",
+      "slice": "logo",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "logo-02",
+      "expected": "fail",
+      "slice": "logo",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "logo-03",
+      "expected": "fail",
+      "slice": "logo",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "logo-04",
+      "expected": "fail",
+      "slice": "logo",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "logo-05",
+      "expected": "fail",
+      "slice": "logo",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "logo-06",
+      "expected": "fail",
+      "slice": "logo",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "text-01",
+      "expected": "fail",
+      "slice": "printed_text",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "text-02",
+      "expected": "fail",
+      "slice": "printed_text",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "text-03",
+      "expected": "fail",
+      "slice": "printed_text",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "text-04",
+      "expected": "fail",
+      "slice": "printed_text",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "text-05",
+      "expected": "fail",
+      "slice": "printed_text",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    },
+    {
+      "id": "text-06",
+      "expected": "fail",
+      "slice": "printed_text",
+      "actual": "error",
+      "error": "Skipped after provider circuit breaker opened: The operation was aborted due to timeout"
+    }
+  ]
+}

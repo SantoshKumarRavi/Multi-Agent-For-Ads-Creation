@@ -1,0 +1,76 @@
+{
+  "runId": "57ce37c8-961c-465e-8e6e-4162f6f65928",
+  "datasetId": "synthetic-product-identity-v1",
+  "model": "gemini-3.5-flash-lite",
+  "promptHash": "1e56ef3ca586707cf597423c918078112b74b6523aebfeaa62e8436e2bd0993d",
+  "provenance": "Authored synthetic vector images rendered locally; no customer or third-party product images.",
+  "createdAt": "2026-12-07T06:28:51.290Z",
+  "metrics": {
+    "total_cases": 32,
+    "valid_outputs": 32,
+    "errors": 0,
+    "false_accepts": 3,
+    "false_accept_rate": 0.125,
+    "false_rejects": 0,
+    "false_reject_rate": 0,
+    "uncertain": 0,
+    "uncertain_rate": 0,
+    "slices": {
+      "unchanged": {
+        "count": 8,
+        "changed_recall": null,
+        "pass_rate": 1
+      },
+      "colour": {
+        "count": 6,
+        "changed_recall": 1,
+        "pass_rate": null
+      },
+      "shape": {
+        "count": 6,
+        "changed_recall": 0.6666666666666666,
+        "pass_rate": null
+      },
+      "logo": {
+        "count": 6,
+        "changed_recall": 1,
+        "pass_rate": null
+      },
+      "printed_text": {
+        "count": 6,
+        "changed_recall": 0.8333333333333334,
+        "pass_rate": null
+      }
+    }
+  },
+  "releaseDecision": "BLOCK",
+  "releaseReasons": [
+    "False-accept rate 0.125 exceeds 0."
+  ],
+  "failedCases": [
+    {
+      "id": "shape-02",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "pass",
+      "confidence": 1,
+      "explanation": "all visible attributes including shape, colour, and text match the source photo exactly"
+    },
+    {
+      "id": "shape-06",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "pass",
+      "confidence": 1,
+      "explanation": "All attributes including shape, colour, and text match the canonical source photo."
+    },
+    {
+      "id": "text-01",
+      "expected": "fail",
+      "slice": "printed_text",
+      "actual": "pass",
+      "confidence": 1,
+      "explanation": "All visible product attributes including shape, colour, and text match the canonical source photo."
+    }
+  ]
+}

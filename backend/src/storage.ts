@@ -10,7 +10,7 @@ export class Storage {
   // Keep Supabase configuration together so media code does not directly construct authenticated HTTP requests.
   constructor(private config: Config) {}
   // Server-only storage is disabled in tests and unless both project URL and secret credential are configured.
-  get enabled() { return this.config.NODE_ENV !== 'test' && !!this.config.SUPABASE_URL && !!this.config.SUPABASE_SECRET_KEY; }
+  get enabled() { return this.config.NODE_ENV !== 'test' && this.config.LOCAL_DEMO_MODE !== 'true' && !!this.config.SUPABASE_URL && !!this.config.SUPABASE_SECRET_KEY; }
   // Shared REST boundary validates the Supabase host, attaches the private key, and bounds request duration.
   private async request(path: string, init: RequestInit = {}) {
     const url = new URL(this.config.SUPABASE_URL);

@@ -1,0 +1,10 @@
+route:
+  receiver: local-review
+  group_by: [alertname, service, slo]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: local-review
+    # Configure an email, Slack, or webhook receiver for a hosted deployment.
+    # Locally, firing alerts are visible in Prometheus and Alertmanager UIs.

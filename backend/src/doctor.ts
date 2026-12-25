@@ -9,7 +9,9 @@ import { Storage } from './storage.js';
 // Preflight CLI used by npm run doctor; reports configuration and DB/TLS status without printing secrets or calling AI.
 const c=loadConfig(), r=readiness(c);
 console.log('Configuration check');
-console.log('Database:',c.DATABASE_URL?'Supabase PostgreSQL session pooler, TLS certificate verification enabled':'in-memory test database');
+console.log('Database:',c.LOCAL_DEMO_MODE==='true'?`persistent local PGlite (${c.LOCAL_DB_DIR})`:c.DATABASE_URL?'Supabase PostgreSQL session pooler, TLS certificate verification enabled':'in-memory test database');
+console.log('Hosted registration:',c.LOCAL_DEMO_MODE==='true'||c.PUBLIC_REGISTRATION_ENABLED==='true'?'enabled':'closed');
+console.log('Live provider calls:',c.LIVE_PROVIDER_CALLS_ENABLED==='true'&&c.FREE_TIER_CONFIRMED==='true'?'enabled by operator switches':'blocked by operator switches');
 const storage=new Storage(c);
 console.log('Media storage:',storage.enabled?`private Supabase Storage bucket ${c.SUPABASE_STORAGE_BUCKET}`:`local directory ${c.MEDIA_DIR}`);
 if(storage.enabled) console.log('Temporary media work cache:',path.join(process.env.TEMP||process.env.TMP||'system temp','grapes-media'));
@@ -19,7 +21,7 @@ for (const [name,cmd] of [['FFmpeg',c.FFMPEG_PATH],['FFprobe',c.FFPROBE_PATH]]) 
   try { const {stdout}=await promisify(execFile)(cmd,['-version']); console.log(name+':',stdout.split('\n')[0]); }
   catch { console.log(name+': not found at',cmd); process.exitCode=1; }
 }
-if (c.DATABASE_URL) {
+if (c.DATABASE_URL && c.LOCAL_DEMO_MODE !== 'true') {
   try {
     const ca = c.DATABASE_SSL_CA_FILE ? await readFile(c.DATABASE_SSL_CA_FILE,'utf8') : undefined;
     const url = new URL(c.DATABASE_URL);
@@ -33,7 +35,12 @@ if (c.DATABASE_URL) {
     } finally { await pool.end(); }
   } catch (error) {
     const e=error as NodeJS.ErrnoException;
-    console.log('Supabase connection check failed:',e.code||e.message);
+    let message=e.message||String(error);
+    for(const secret of [c.DATABASE_URL,c.SUPABASE_SECRET_KEY,c.GEMINI_API_KEY,c.OPENROUTER_API_KEY,c.HF_TOKEN,c.FAL_KEY]) {
+      if(secret) message=message.replaceAll(secret,'[REDACTED]');
+    }
+    message=message.replace(/[A-Za-z0-9+/=]{120,}/g,'[long token omitted]').slice(0,500);
+    console.log('Supabase connection check failed:',e.code||'unknown',message);
     if (e.code==='ENOENT') console.log('Download the database CA from Supabase Database > Settings > SSL Configuration and set DATABASE_SSL_CA_FILE.');
     process.exitCode=1;
   }

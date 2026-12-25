@@ -1,0 +1,89 @@
+# Frontend release to Vercel
+
+The Vercel project serves the Vite frontend and proxies `/api` to the existing Render backend. The frontend can be released without starting a render, but keep the current API origin and do not change provider configuration as part of a frontend-only release.
+
+## Build and package
+
+From the repository root in PowerShell:
+
+```powershell
+$env:VITE_WORKSPACE_ENABLED = "false"
+$env:GRAPES_API_ORIGIN = "https://catalog-to-reels-api-us.onrender.com"
+npm run build
+npm run prepare:vercel
+npx vercel deploy --prebuilt --prod
+```
+
+Keep `VITE_WORKSPACE_ENABLED=false` while the API or its database is unhealthy; the public page will show a temporary offline state. Set it to `true` only after the health and signed-in checks below pass.
+
+The API origin is the current Oregon service recorded in the release history. Verify it with `/api/health` before a release if the deployment has moved. `prepare:vercel` rejects non-HTTPS origins, credentials, paths and query strings. It packages only `frontend/dist` and the `/api` proxy route into `.vercel/output`.
+
+If Vercel CLI is not installed or authenticated, install it from the official npm package and complete the normal account login. Link the `catalog-to-reels` project in the `santhosh1` workspace before deploying. Keep `.vercel` local and ignored; do not commit project credentials or provider secrets.
+
+## Verify
+
+1. Open the production URL and confirm the signed-out product preview renders.
+2. Open `/api/health` through the Vercel origin and confirm the proxy returns backend health JSON.
+3. Confirm login still works with a provisioned demo account and that a signed-in dashboard loads.
+4. Do not submit a generation batch as part of a frontend-only release.
+
+The signed-out preview is illustrative. Provider-backed generation may use accounts with changing quotas or separate billing; the preview itself makes no model or video call.
+
+## Current production status · December 25, 2026
+
+The public Vercel frontend is live, including the interactive sample walkthrough, silent 12-second local sample reel and anonymous survey link (latest deployment `dpl_B6jjwQqDD1JsTDk4JP5FBWziVjTr`). Its sign-in panel is replaced by a service-status message while the hosted workspace is unavailable. A read-only local database doctor check found the configured `DATABASE_URL` and CA certificate, reached the Supabase pooler, then received `XX000 FATAL (ENOTFOUND) tenant/user postgres.<project-ref> not found`. The corresponding `SUPABASE_URL` host does not resolve. The Supabase dashboard redirects this browser to sign-in, so the active project reference and connection details cannot be recovered from account state here. The local mode below is for a single machine and is not deployed to Vercel. Keep the public page framed as a sample walkthrough until a valid hosted database connection is established and the health, login, dashboard, and workflow checks above pass.
+
+There is also a backend source mismatch to resolve before calling the product production-ready. The Render API service is configured for GitHub branch `codex/provider-400-hotfix` and was last shown running commit `19fd569`; that remote branch currently points to `fd060da`. This checkout is branch `codex/grapes-interview-productization`, at `381c6f1`, with uncommitted backend changes. The Vercel deployment is frontend-only and did not update Render. After the database connection is recovered, review and release the intended backend commit to the Render service, then repeat health, login, dashboard, and workflow verification.
+
+## Live service recheck · December 25, 2026
+
+The public Vercel root still returns HTTP 200. A 15-second request to both `https://catalog-to-reels.vercel.app/api/health` and the configured Render origin's `/api/health` timed out without a response. Render's current application log view confirms repeated process restarts followed by `XX000 FATAL (ENOTFOUND) tenant/user postgres.vtztzxiflqxhhokxsupg not found`. This is a database endpoint/tenant configuration failure, not evidence that the API is healthy after a cold start. Keep the public workspace flag disabled until the configured database endpoint is recovered and the signed-in workflow is verified against the running service.
+
+The local demo is currently reachable at `http://127.0.0.1:3000/` on the development machine. Chrome was signed into the existing local preview workspace and showed one completed synthetic reel with three finished shots. It uses persistent local PGlite and local files; it is not a remotely shareable customer workspace. The user-facing page states these limitations.
+
+## Public feedback form (2026-12-25)
+
+The public demo links to the anonymous product research survey: https://docs.google.com/forms/d/e/1FAIpQLScFRTf5wyGeaAhcOBgK0i9MADsjpLet-8CWXKQICCIdGrYfag/viewform. The form's response page loads without requiring a response email. The current front-end-only deployment is `dpl_B6jjwQqDD1JsTDk4JP5FBWziVjTr` at https://catalog-to-reels.vercel.app/.
+
+## Public preview refresh · December 25, 2026
+
+Deployment `dpl_B6jjwQqDD1JsTDk4JP5FBWziVjTr` is ready and aliased to the production URL. The landing page was rebuilt with `VITE_WORKSPACE_ENABLED=false`, so it does not expose sign-in while the backend is unavailable. The hosted-status copy no longer promises restoration or video generation; it points visitors to the synthetic walkthrough, sample reel download, X updates and the anonymous feedback form. The production page was reloaded and verified to show those links, and the sample video points to `/sample-reel.mp4`. Unauthenticated HTTP checks returned 200 for the page, 200 `video/mp4` for the sample reel (542,861 bytes), and 200 `image/png` for its poster.
+
+At the time of this earlier check, the read-only doctor could not log into the hosted database and the Supabase project dashboard was unavailable. This was a transient state; see the newer recovery recheck below. It should not be treated as the current service status.
+
+The intended recovery sequence was to verify the Supabase project, validate its connection, release the intended backend source, then verify sign-in, dashboard and a complete workflow before enabling public workspace access.
+
+## Single-machine no-provider mode (2026-12-25)
+
+Set `LOCAL_DEMO_MODE=true` and `VITE_WORKSPACE_ENABLED=true` in PowerShell before `npm run setup`, then run `npm run doctor` and `npm start`. This opts into persistent PGlite, local files, deterministic catalog-grounded storyboards, FFmpeg source-photo motion and silent catalog-text exports. It skips hosted storage and does not call AI, voice, transcription, or video providers, even when cloud credentials exist in the local environment. It is explicitly rejected with `NODE_ENV=production`. Keep the API bound to `127.0.0.1`; do not set the workspace flag in the public Vercel build.
+
+Evidence: `npm run build` succeeded. `npm run doctor` reported persistent PGlite and FFmpeg/FFprobe available. A local API workflow created a synthetic catalog item using the project's own sample poster, queued one reel, completed three `cheap_motion` shots with zero AI calls, served a 12-second H.264 720×1280 MP4, then restarted the backend and confirmed the account and reel remained in the local database. This validates the local workflow, not hosted multiuser production or AI-generated motion.
+
+## API and database recovery recheck · December 25, 2026
+
+The Supabase dashboard now reports the `Grapes` project as Healthy on its Free/Nano plan. The current read-only `npm run doctor -w backend` exits successfully: it verifies TLS connectivity and initialized application schema. A fresh CLI probe to the production Vercel proxy timed out once after 20 seconds; a retry then returned `ok: true` in 0.6 seconds, with `canRender: true` and `canGenerateVideo: true`. These checks establish reachability at the time of the successful request and configured capability only; they do not establish stable uptime, a signed-in end-to-end workflow or provider billing status. Supabase's dashboard also shows recent request errors in its last-hour aggregate, and Render's Free instance may sleep between requests, so monitor logs and cold-start behavior during future smoke checks.
+
+The local browser preview remains in `LOCAL_DEMO_MODE`, with source-photo motion and silent catalog text overlays; its end-to-end sample is verified, but it is single-machine and does not call AI or hosted storage. The public Vercel build remains on the no-call sample preview with workspace sign-in disabled. Do not enable public hosted generation yet: provider configuration and application-level budgets cannot guarantee zero charges, and no full hosted login-to-export check has been completed. Next release work is to reconcile the intended backend commit with Render's configured source, confirm no-charge provider account/quotas, then do a bounded authenticated smoke check that does not invoke generation before considering a customer pilot.
+
+## Server-side launch guard changes · December 25, 2026
+
+The clean production-source branch `codex/zero-cost-provider-guard` added a fail-closed provider-call guard and a default-off public-registration setting. Every provider adapter call requires both `LIVE_PROVIDER_CALLS_ENABLED=true` and `FREE_TIER_CONFIRMED=true`; registration defaults to closed. Its production build succeeded and PR [#2](https://github.com/SantoshKumarRavi/Multi-Agent-For-Ads-Creation/pull/2) merged into the Render-tracked `codex/provider-400-hotfix` branch. PR [#3](https://github.com/SantoshKumarRavi/Multi-Agent-For-Ads-Creation/pull/3) then aligned `render.yaml` with that branch and explicitly set `LIVE_PROVIDER_CALLS_ENABLED=false`; the manifest keeps automatic deploys off. The live Render origin still returns the previous readiness shape after repeated checks, with generation reported ready; a malformed unauthenticated registration probe returns 403. Source and manifest are aligned, but the service needs a manual Render deploy/sync before the guard is live. After that action, verify `/api/health` reports provider calls blocked by default. Keep the public Vercel workspace flag false until that deployed behavior is verified.
+
+## Public preview wording refresh · December 25, 2026
+
+The local preview copy now says hosted sign-in is not open yet, rather than describing the API as offline. It labels the flow as a synthetic, silent sample with no AI calls and changes the hero from a guaranteed “week of stories” to “stories ready to review.” `npm run build` passed and `npm run prepare:vercel` produced a prebuilt artifact at `.vercel/output` pointing to the existing Render API. The public sample reel was inspected at 2, 6 and 10 seconds: all three cuts keep the product name and scene text readable in a 360-pixel-wide preview. `ffprobe` confirmed H.264, 720×1280, 25 fps and 12 seconds, with no audio stream. A CLI fetch of the live Vercel JS bundle still found the previous “Workspace temporarily offline” wording. The new prebuilt preview is ready but not published because no Vercel CLI session/token is available in this environment. Continue using the existing public page and do not claim the wording change is live until it is deployed and verified.
+
+## Live release recheck · December 25, 2026
+
+Fresh CLI requests returned HTTP 200 for the Vercel page, its `/api/health` proxy and the Render API origin. The API still returns only `ok`, empty `missing` and `videoMissing` lists, and `canRender`/`canGenerateVideo` as true; it does not expose the merged provider-call guard's blocked-by-default readiness state. The deployed Vercel bundle still contains “Workspace temporarily offline” and does not contain the new “Sign-in is not open yet” copy. It does include the sample-reel link. This confirms the built preview and merged backend source have not reached the corresponding live deployments. No Render or Vercel CLI is installed, and no Render deploy hook/API key or Vercel token is present in the current shell. Keep hosted registration and provider calls closed; deployment and live guard verification remain outstanding.
+
+## Hunch Accelerator product-flow update · December 25, 2026
+
+The working tree now follows the public Hunch Accelerator self-serve flow: Shopify-style CSV import → one saved dynamic template → selected-SKU render and preview → human approval → Meta supplementary feed CSV → manual CSV refresh with changed-SKU detection. The feed uses `video[0].url`, preserves catalog item IDs, excludes unavailable items, and exposes approved MP4 links without requiring a Meta fetcher to hold a workspace cookie. A render creates stable, random feed tokens stored as hashes; exporting again rotates tokens for the same asset. Price or catalog changes reset previous approval.
+
+`npm run build` passed for frontend and backend. A local isolated PGlite/FFmpeg walk-through imported two SKUs, changed one SKU, marked the other unpublished, rendered and approved the changed SKU, exported a CSV, then fetched its MP4 link with no cookie (HTTP 200, `video/mp4`, 321,197 bytes). FFprobe confirmed H.264 720×1280 at 12 seconds. This validates the local workflow and token route only. The output remains silent source-photo motion. Local feed URLs point to localhost and cannot be fetched by Meta; these changes are not deployed to the public site or hosted API. The image used for this smoke run was the existing illustrative sample poster, so its embedded sample labels overlapped the template text; use a clean product image for the next visual-quality pass.
+
+
+### Demo asset refresh · December 25, 2026
+
+Regenerated `frontend/public/sample-reel.mp4` with the clean single-template product-card demo. `npm run demo:reel` succeeded; FFprobe reports H.264, 720×1280, 25 fps and 12 seconds, silent. This replaces the earlier sample image with embedded labels that overlapped the template card. `npm run build` also passed for frontend and backend. The refreshed asset remains local until the frontend is deployed.

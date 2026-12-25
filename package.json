@@ -6,6 +6,8 @@
     "setup": "npm install && npm run build",
     "dev": "concurrently -k -n api,web \"npm run dev -w backend\" \"npm run dev -w frontend\"",
     "build": "npm run build -w frontend && npm run build -w backend",
+    "prepare:vercel": "node scripts/prepare-vercel.mjs",
+    "demo:reel": "node scripts/create-demo-reel.mjs",
     "start": "npm run start -w backend",
     "test": "npm run test -w backend",
     "doctor": "npm run doctor -w backend",

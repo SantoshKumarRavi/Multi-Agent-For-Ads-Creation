@@ -4,6 +4,9 @@ import type { Config } from './config.js';
 import type { Workflow } from './workflow.js';
 import { reportProgress } from './progress.js';
 import { ProviderBusy } from './calls.js';
+import { workflowDuration, workflowJobs, queueWait } from './telemetry.js';
+import { telemetryTracer, SpanStatusCode } from './telemetry.js';
+import { appLog } from './logger.js';
 
 // In-process queue consumer instantiated by main.ts; it coordinates durable job rows with the LangGraph workflow.
 export class Worker {
@@ -30,42 +33,50 @@ export class Worker {
         return tx.query(`UPDATE jobs SET status='running',locked_by=$1,locked_until=now()+interval '90 seconds',attempts=attempts+1 WHERE id=$2 RETURNING *`,[this.id,j.id]);
       });
       if (!job) return;
+      const jobStarted=Date.now();
+      appLog.info('workflow.job.started',{jobId:job.id,batchId:job.batch_id,reelId:job.reel_id||undefined,kind:job.kind,attempt:job.attempts+1});
+      queueWait.observe({kind:job.kind},Math.max(0,(jobStarted-new Date(job.available_at).getTime())/1000));
       const heartbeat = setInterval(() => { void this.db.query("UPDATE jobs SET locked_until=now()+interval '90 seconds' WHERE id=$1 AND locked_by=$2 AND status='running'",[job.id,this.id]); },30000);
-      try {
-        if (job.kind === 'batch') await this.graph.batch(job.tenant_id,job.batch_id);
-        else await this.graph.reel(job.tenant_id,job.batch_id,job.reel_id);
+      await telemetryTracer.startActiveSpan('workflow.job',{attributes:{'app.job_id':job.id,'app.batch_id':job.batch_id,'app.reel_id':job.reel_id||'','workflow.kind':job.kind,'workflow.attempt':job.attempts+1}},async span=>{ try {
+        if (job.kind === 'batch') await this.graph.batch(job.tenant_id,job.batch_id,job.id);
+        else await this.graph.reel(job.tenant_id,job.batch_id,job.reel_id,job.id);
         if(job.reel_id) await this.db.query("UPDATE jobs SET status='superseded' WHERE reel_id=$1 AND tenant_id=$2 AND id<>$3 AND status='needs_person'",[job.reel_id,job.tenant_id,job.id]);
         await this.db.query("UPDATE jobs SET status='complete',locked_by=NULL,locked_until=NULL,error=NULL WHERE id=$1 AND locked_by=$2",[job.id,this.id]);
+        workflowJobs.inc({kind:job.kind,status:'complete'});workflowDuration.observe({kind:job.kind},(Date.now()-jobStarted)/1000);
+        appLog.info('workflow.job.completed',{jobId:job.id,batchId:job.batch_id,reelId:job.reel_id||undefined,kind:job.kind,durationMs:Date.now()-jobStarted});
       } catch (e) {
+        if(!(e instanceof ProviderBusy)){span.recordException(e as Error);span.setStatus({code:SpanStatusCode.ERROR,message:(e as Error).message});}
         const message = (e as Error).message.slice(0,500);
         const [unfinished]=await this.db.query(`SELECT id FROM (
           SELECT DISTINCT ON(ordinal) id,ordinal,status FROM shots WHERE tenant_id=$1 AND reel_id=$2 ORDER BY ordinal,version DESC
           ) latest WHERE status<>'complete' ORDER BY ordinal LIMIT 1`,[job.tenant_id,job.reel_id]);
         if(e instanceof ProviderBusy) {
+          appLog.warn('workflow.job.waiting_for_provider',{jobId:job.id,batchId:job.batch_id,reelId:job.reel_id||undefined,kind:job.kind,errorType:(e as Error).name});
           if(unfinished) await reportProgress(this.db,job.tenant_id,unfinished.id,'waiting_provider',message,'queued');
           await this.db.transaction(async tx=>{
             await tx.query("UPDATE jobs SET status='queued',available_at=now()+interval '15 seconds',locked_by=NULL,locked_until=NULL,error=NULL WHERE id=$1 AND locked_by=$2",[job.id,this.id]);
             await tx.query("UPDATE reels SET status='waiting_provider',error=NULL WHERE id=$1 AND tenant_id=$2",[job.reel_id,job.tenant_id]);
           });
+          workflowJobs.inc({kind:job.kind,status:'waiting_provider'});workflowDuration.observe({kind:job.kind},(Date.now()-jobStarted)/1000);
           return;
         }
         if (unfinished) await reportProgress(this.db,job.tenant_id,unfinished.id,'attention',message,'needs_person');
+        appLog.error('workflow.job.needs_attention',{jobId:job.id,batchId:job.batch_id,reelId:job.reel_id||undefined,kind:job.kind,errorType:(e as Error).name});
         await this.db.query("UPDATE jobs SET status='needs_person',locked_by=NULL,locked_until=NULL,error=$1 WHERE id=$2 AND locked_by=$3",[message,job.id,this.id]);
         if (job.reel_id) await this.db.query("UPDATE reels SET status='needs_person',error=$1 WHERE id=$2 AND tenant_id=$3",[message,job.reel_id,job.tenant_id]);
         else await this.db.query("UPDATE batches SET status='needs_person',error=$1 WHERE id=$2 AND tenant_id=$3",[message,job.batch_id,job.tenant_id]);
-      } finally { clearInterval(heartbeat); }
+        workflowJobs.inc({kind:job.kind,status:'needs_person'});workflowDuration.observe({kind:job.kind},(Date.now()-jobStarted)/1000);
+      } finally { clearInterval(heartbeat); span.end(); }
+      });
       const [counts]=await this.db.query(`SELECT count(*)::int AS total,
-        count(*) FILTER (WHERE r.status='complete')::int AS finished,
-        count(*) FILTER (WHERE r.status='complete' AND EXISTS (
-          SELECT 1 FROM shots s WHERE s.reel_id=r.id AND s.actual_mode='video'
-          AND s.version=(SELECT max(s2.version) FROM shots s2 WHERE s2.reel_id=s.reel_id AND s2.ordinal=s.ordinal)
-        ))::int AS video_reels FROM reels r WHERE r.batch_id=$1 AND r.tenant_id=$2`,[job.batch_id,job.tenant_id]);
+        count(*) FILTER (WHERE r.status='complete')::int AS finished
+        FROM reels r WHERE r.batch_id=$1 AND r.tenant_id=$2`,[job.batch_id,job.tenant_id]);
       const [pending]=await this.db.query("SELECT count(*)::int AS count FROM jobs WHERE batch_id=$1 AND tenant_id=$2 AND status IN ('queued','running')",[job.batch_id,job.tenant_id]);
-      if (counts.total===5 && counts.finished===5 && pending.count===0) {
-        await this.db.query('UPDATE batches SET status=$1,error=$2 WHERE id=$3 AND tenant_id=$4',
-          [counts.video_reels>=2?'complete':'needs_person',counts.video_reels>=2?null:'Fewer than two finished reels contain accepted image-to-video shots.',job.batch_id,job.tenant_id]);
+      const [batch]=await this.db.query('SELECT product_ids FROM batches WHERE id=$1 AND tenant_id=$2',[job.batch_id,job.tenant_id]);
+      if (counts.total===(batch?.product_ids?.length ?? 5) && counts.finished===counts.total && pending.count===0) {
+        await this.db.query("UPDATE batches SET status='complete',error=NULL WHERE id=$1 AND tenant_id=$2",[job.batch_id,job.tenant_id]);
       }
-    } catch (e) { console.error('Worker error:', (e as Error).message); }
+    } catch (e) { appLog.error('worker.tick.failed',{workerId:this.id,errorType:(e as Error)?.name||'UnknownError'}); }
     finally { this.active--; }
   }
 }

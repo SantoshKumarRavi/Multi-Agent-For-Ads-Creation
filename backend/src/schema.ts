@@ -14,17 +14,28 @@ CREATE TABLE IF NOT EXISTS catalogs (
  source text NOT NULL, fingerprint text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
  UNIQUE(tenant_id, fingerprint)
 );
+CREATE TABLE IF NOT EXISTS template_settings (
+ tenant_id text PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+ template jsonb NOT NULL,
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS products (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), catalog_id text NOT NULL REFERENCES catalogs(id),
  source_id text NOT NULL, title text NOT NULL, price numeric(12,2) NOT NULL CHECK(price >= 0),
  currency text NOT NULL, image_url text NOT NULL, facts jsonb NOT NULL,
  UNIQUE(catalog_id, source_id)
 );
+ALTER TABLE products ADD COLUMN IF NOT EXISTS available boolean NOT NULL DEFAULT true;
 CREATE TABLE IF NOT EXISTS batches (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), catalog_id text NOT NULL REFERENCES catalogs(id),
  idempotency_key text NOT NULL, status text NOT NULL DEFAULT 'queued', error text,
- created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(tenant_id, idempotency_key), UNIQUE(tenant_id, catalog_id)
+ created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(tenant_id, idempotency_key)
 );
+ALTER TABLE batches DROP CONSTRAINT IF EXISTS batches_tenant_id_catalog_id_key;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS model_selections jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS product_ids jsonb;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS video_model text;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS template jsonb NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS reels (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), batch_id text NOT NULL REFERENCES batches(id),
  product_id text NOT NULL REFERENCES products(id), rank integer NOT NULL, selection jsonb NOT NULL,
@@ -81,10 +92,34 @@ CREATE TABLE IF NOT EXISTS ai_calls (
  cost_usd numeric, cost_source text NOT NULL DEFAULT 'unavailable', request_id text,
  response jsonb, error text, created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS trace_id text;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS run_id text;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS job_id text;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS batch_id text;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS reel_id text;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS shot_id text;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS shot_version integer;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS graph_node text;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS agent_name text;
+ALTER TABLE ai_calls ADD COLUMN IF NOT EXISTS prompt_hash text;
+CREATE INDEX IF NOT EXISTS calls_run ON ai_calls(tenant_id,run_id,created_at);
+CREATE TABLE IF NOT EXISTS agent_events (
+ id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), trace_id text,
+ run_id text, job_id text, batch_id text, reel_id text, shot_id text, shot_version integer,
+ review_round integer NOT NULL DEFAULT 0, delegator text NOT NULL, delegate text NOT NULL, task text NOT NULL,
+ status text NOT NULL, findings jsonb NOT NULL DEFAULT '{}', tool_calls jsonb NOT NULL DEFAULT '[]', duration_ms integer NOT NULL DEFAULT 0,
+ created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(tenant_id,job_id,review_round,delegator,delegate,task)
+);
+ALTER TABLE agent_events ADD COLUMN IF NOT EXISTS tool_calls jsonb NOT NULL DEFAULT '[]';
 CREATE TABLE IF NOT EXISTS assets (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), reel_id text REFERENCES reels(id),
  shot_id text REFERENCES shots(id), kind text NOT NULL, path text NOT NULL, checksum text NOT NULL,
  metadata jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS public_media_tokens (
+ asset_id text PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+ token_hash text NOT NULL UNIQUE,
+ created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS review_events (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), reel_id text NOT NULL REFERENCES reels(id),

@@ -3,6 +3,9 @@ import type { Database } from './database.js';
 
 export async function providerQuotas(db:Database,config:Config,forceRefresh=false){
   // Dashboard quota reader: refresh/caches Hugging Face data when available and marks other provider balances unavailable.
+  if(config.LOCAL_DEMO_MODE==='true')return[
+    {provider:'local-rendering',unit:'FFmpeg render jobs',source:'local',remaining:null,note:'Local source-photo motion does not use AI provider credits.'},
+  ];
   const [cached]=await db.query('SELECT * FROM provider_snapshots WHERE provider=$1',['huggingface']);
   let hf=cached?.snapshot;
   let syncedAt=cached?.synced_at;
@@ -23,4 +26,10 @@ export async function providerQuotas(db:Database,config:Config,forceRefresh=fals
     {provider:'groq',unit:'audio seconds',source:'unavailable',remaining:null,note:'Word-timing usage is in the call ledger. See Groq for remaining account quota.'},
     {provider:'piper',unit:'local compute',source:'local',remaining:null,note:'Local voice generation uses no cloud voice credits.'},
   ];
+}
+
+export function quotaIsExhausted(quota: { remaining?: unknown; runsRemaining?: unknown; stale?: boolean; refreshError?: unknown }) {
+  if (quota.stale || quota.refreshError) return false;
+  return [quota.remaining, quota.runsRemaining].some(value =>
+    (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number(value) <= 0);
 }

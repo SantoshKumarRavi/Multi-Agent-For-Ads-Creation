@@ -1,0 +1,91 @@
+{
+  "runId": "a91e503e-380b-4dc4-bbfc-80309b33acca",
+  "datasetId": "synthetic-product-identity-v1",
+  "model": "gemini-3.5-flash-lite",
+  "promptHash": "62adf824e2654b3dc74b2b429875b206b33ff522dbcc37de0ecc2597fd99cf5c",
+  "provenance": "Authored synthetic vector images rendered locally; no customer or third-party product images.",
+  "createdAt": "2026-12-07T06:18:24.739Z",
+  "metrics": {
+    "total_cases": 32,
+    "valid_outputs": 29,
+    "errors": 3,
+    "false_accepts": 2,
+    "false_accept_rate": 0.09523809523809523,
+    "false_rejects": 0,
+    "false_reject_rate": 0,
+    "uncertain": 0,
+    "uncertain_rate": 0,
+    "slices": {
+      "unchanged": {
+        "count": 8,
+        "changed_recall": null,
+        "pass_rate": 1
+      },
+      "colour": {
+        "count": 6,
+        "changed_recall": 1,
+        "pass_rate": null
+      },
+      "shape": {
+        "count": 6,
+        "changed_recall": 0.5,
+        "pass_rate": null
+      },
+      "logo": {
+        "count": 6,
+        "changed_recall": 0.8333333333333334,
+        "pass_rate": null
+      },
+      "printed_text": {
+        "count": 6,
+        "changed_recall": 0.8333333333333334,
+        "pass_rate": null
+      }
+    }
+  },
+  "releaseDecision": "BLOCK",
+  "releaseReasons": [
+    "3 cases had model/provider/schema errors.",
+    "False-accept rate 0.09523809523809523 exceeds 0.",
+    "No accepted baseline supplied; use --establish-baseline for the first gated baseline or --baseline <report.json> for a candidate release."
+  ],
+  "failedCases": [
+    {
+      "id": "shape-02",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "pass",
+      "confidence": 1,
+      "explanation": "All visual features including shape, colour, and text match the original product photo perfectly."
+    },
+    {
+      "id": "shape-04",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "error",
+      "error": "Provider returned HTTP 429"
+    },
+    {
+      "id": "shape-06",
+      "expected": "fail",
+      "slice": "shape",
+      "actual": "error",
+      "error": "Provider returned HTTP 429"
+    },
+    {
+      "id": "logo-01",
+      "expected": "fail",
+      "slice": "logo",
+      "actual": "error",
+      "error": "Provider returned HTTP 429"
+    },
+    {
+      "id": "text-01",
+      "expected": "fail",
+      "slice": "printed_text",
+      "actual": "pass",
+      "confidence": 1,
+      "explanation": "All visual features including shape, colour, and printed text are identical to the original product photo."
+    }
+  ]
+}

@@ -1,16 +1,22 @@
 # Catalog to Reels Autopilot
 
-A local-first prototype for the Grapes take-home assignment. A brand imports a catalog, LangGraph coordinates specialized LangChain agents, and the media pipeline produces 9:16 reels for human review. The dashboard polls persisted state. It distinguishes image-to-video from motion applied to an original photo.
+Catalog-to-video workflow for Shopify products: **Connect catalog → Build one template → Preview and approve each SKU → Export a Meta supplementary feed**. The no-provider local path uses FFmpeg to make silent product-photo motion. It does not call AI or paid media services.
 
 ## Current status
 
-The project is configured against Supabase and has completed one real mock.shop batch. Five playable reels were generated, including two reels containing actual image-conditioned videos. The Gemini vision critic caught a changed colour in a controlled image fixture. See [the implementation and verification notes](docs/implementation-notes.md) for what was checked, the fixes made during the run, and what remains for submission.
+The product flow now imports a Shopify-style CSV, stores a reusable brand template, refreshes an existing catalog by stable item ID, reports changed and unavailable SKUs, and renders one reviewable MP4 per selected SKU. The feed export uses Meta's `video[0].url` field and includes only approved, available products. See [the Hunch Accelerator product reference](marketing/market-analysis-2026-12-25.md).
+
+The signed-out preview source includes a clickable walkthrough of catalog, template, SKU preview, and feed export, plus a 12-second silent sample reel made from original vector artwork and synthetic product data. It is illustrative, not an AI output or customer result. Hosted sign-in remains closed and the current source changes have not been published; see the [production release guide](docs/production-release.md) before treating them as live.
 
 `npm test` uses fake providers for failure and recovery scenarios. Provider-specific smoke tests and the live batch were also run. A process-kill test while an external request is in flight and the requested screen recording are still outstanding.
 
 ## Quick start
 
+The signed-out start screen includes a no-login walkthrough of catalog → template → SKU preview → feed. It does not create a workspace or call a model.
+
 Requirements are Node.js 22 or newer and FFmpeg with `ffmpeg`, `ffprobe`, libx264 and libass on PATH. Run the following from the project root in PowerShell.
+
+For the existing Vercel frontend release path, see [the production release guide](docs/production-release.md). A frontend-only deployment does not start a render or change provider settings.
 
 For Windows FFmpeg installation, PATH setup, and verification steps, see [FFmpeg and FFprobe setup](docs/ffmpeg-setup.md).
 
@@ -20,30 +26,52 @@ npm run doctor
 npm start
 ```
 
-Open http://127.0.0.1:3000, register a brand, and import mock.shop. CSV upload is displayed as in development and disabled in the interface while awaiting end-to-end verification. `npm run setup` installs dependencies and builds both applications. `npm start` serves the built interface and API together. For hot reload, use `npm run dev` and open http://localhost:5173. The API listens only on the local machine.
+Open http://127.0.0.1:3000, register a local brand, upload a Shopify product CSV, select SKUs, save one template, render, approve, and export the feed. `npm run setup` installs dependencies and builds both applications. `npm start` serves the built interface and API together. For hot reload, use `npm run dev` and open http://localhost:5173. The API listens only on the local machine.
 
-Copy `backend/.env.example` to `backend/.env` and configure your own credentials before startup. Keep it local. The doctor reports configuration status without printing credentials.
+For the no-cloud-cost local workflow, copy `backend/.env.example` to `backend/.env`, then run the following in PowerShell. It uses persistent PGlite and local files, renders source-photo motion with FFmpeg, and makes no AI, voice, transcription, or hosted-storage calls. Keep the API bound to `127.0.0.1`; this is a single-machine workspace. Product and logo image URLs must be public HTTPS so the renderer can fetch them. Locally exported feed URLs point back to that machine and are for preview only; Meta needs a publicly hosted API and media endpoint.
+
+```powershell
+$env:LOCAL_DEMO_MODE = "true"
+$env:VITE_WORKSPACE_ENABLED = "true"
+npm run setup
+npm run doctor
+npm start
+```
+
+The local workspace is at http://127.0.0.1:3000. The deployment build should set `VITE_WORKSPACE_ENABLED=false` so the public page does not expose local-workspace controls.
 
 On Windows, run `npm run setup:piper` and configure `PIPER_EXECUTABLE` and `PIPER_MODEL_PATH` for local narration. Run `npm run seed` to create ten test accounts. Their generated credentials are written to `backend/.env` under `TEST_USER_A_*` through `TEST_USER_J_*`. Existing accounts and passwords are preserved on repeated runs. Each account has its own brand workspace.
 
-For assignment testing, every signed-in user can enable **Enable admin editing for testing** on **Budget & quota** to change the shared video cap and their own brand cap. Changes preserve consumed usage and existing reservations. Shared-limit changes apply to every brand using this provider account.
+In development and test environments, signed-in users can enable **Enable admin editing for testing** on **Budget & quota** to change the shared video cap and their own brand cap. Changes preserve consumed usage and existing reservations. Shared-limit changes apply to every brand using this provider account. Production workspace users have read-only access to limits.
 
-The CSV uses the headers `id,title,price,image_url,currency,tags,compare_at_price,created_at,description`. Required columns are title, price and image_url. Currency defaults to USD, and multiple tags are separated by `|`. Each product image must be a public HTTPS URL. At least five distinct products are needed for a batch.
+The importer accepts Shopify columns such as `Handle`, `Title`, `Variant SKU`, `Variant Price`, `Variant Compare At Price`, `Variant Inventory Qty`, `Published`, `Status`, and `Image Src`, plus generic `id,title,price,image_url,currency,tags,compare_at_price,created_at,description` columns. Use an `id` or `Catalog ID` column when the existing Meta catalog item ID differs from the SKU. Product images must be public HTTPS URLs. A preview render includes up to three available SKUs.
 
 ## Provider configuration
 
+### Manual agent model selection
+
+Open **Catalog → Models** before starting a batch. Choose a model for Planner, Director (including shot revisions), Budget, and Visual critic. The application stores the choices on the batch so worker restarts and retries keep the original selection. Existing batches without a selection continue to use the configured Gemini default.
+
+Set `OPENROUTER_ENABLED=true` and configure a server-only `OPENROUTER_API_KEY` to add compatible GPT and other OpenRouter models to the searchable list. The catalog filters for structured output, and the critic also requires image input. The availability and cost of individual models depend on OpenRouter. Use an OpenRouter key with a credit limit. Existing application video quotas cover Hugging Face generation and do not cap OpenRouter spending. Both `LIVE_PROVIDER_CALLS_ENABLED=true` and `FREE_TIER_CONFIRMED=true` are required before cloud calls can run; neither flag guarantees that calls are free. Narration, captions and image-to-video still use the server-configured media engines shown in the picker.
+
+### Existing media and Gemini setup
+
+**Video engines.** In **Catalog → Models**, choose source-photo motion, the configured Hugging Face Space, or a hosted model. Enable Kling or Veo with `FAL_ENABLED=true` and a server-only `FAL_KEY`. `I2V_MAX_SECONDS` must allow at least 5 seconds for Kling 3.0 Pro or 6 for Veo 3.1 Fast. fal bills separately from application credits and Hugging Face quota. The worker saves the provider request ID so it can resume checking the same request. If acceptance is unknown, the request requires reconciliation. Hugging Face ZeroGPU exhaustion is checked before new submissions when its API returns a current balance.
+
+**Catalog and sync.** Re-upload a Shopify CSV to the selected catalog. Matching IDs are updated in place; changed available SKUs are reported for re-render, and missing, archived, unpublished, or sold-out rows are marked unavailable and omitted from the feed.
+
 1. `GEMINI_API_KEY` and `GEMINI_MODEL` enable the four agent roles. Check model access and account limits first.
 2. `GROQ_API_KEY` and `GROQ_WHISPER_MODEL` enable word timestamps. For narration set `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`, or select `TTS_PROVIDER=piper` and configure `PIPER_EXECUTABLE` and `PIPER_MODEL_PATH`.
-3. `Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom` is configured with `/generate_video`, a numeric frame-rate choice of 16, 3.5 seconds and four steps. Two real image-conditioned clips were generated on ZeroGPU and accepted by the vision critic. Availability and quota can change. The Space's “Safe Mode” controls GPU allocation, and is disabled for this run.
+3. `Saravutw/WAN2.2_I2V_LIGHTNING_4-8step_custom` is configured with `/generate_video`, a numeric frame-rate choice of 16, 3.5 seconds and four steps. Two earlier operator image-conditioned clips were accepted by the vision critic. That does not certify current provider quota or account billing. Availability and quota can change. The Space's “Safe Mode” controls GPU allocation, and was disabled for that run.
 4. `amisima/Wan_2.2_I2V_Studio` also supports image-to-video. An earlier note incorrectly called it text-only. It was not used for this batch.
 5. The special strings `$image`, `$prompt` and `$seed` are substituted in the named-argument object `HF_INPUT_TEMPLATE`. `HF_OUTPUT_PATH=[0]` selects the generated video from the first return value. Verify these fields again if you change Spaces. `I2V_MAX_SECONDS` and the per-call credit count are application-side upper bounds. They do not reserve or report Hugging Face GPU seconds.
-6. `HF_SCHEMA_VERIFIED=true` records that the selected Space's published endpoint, inputs, outputs and duration limits were inspected. A real image-to-video smoke test is still outstanding. `FREE_TIER_CONFIRMED=true` is an explicit operator acknowledgment that you checked the selected accounts' free allowances. It enables cloud calls. It does not check provider account tier, prevent provider billing, or make usage free. Keep it `false` to pause all cloud-agent and media calls. Set it to `true` only when ready to run and monitor a live batch.
+6. `HF_SCHEMA_VERIFIED=true` records that the selected Space's published endpoint, inputs, outputs and duration limits were inspected. A current hosted customer smoke test is still outstanding. Keep `LIVE_PROVIDER_CALLS_ENABLED=false` and `FREE_TIER_CONFIRMED=false` by default. To use cloud agents or media providers, set both to `true` only after checking the actual provider account tiers, current free allowances and usage limits. These switches do not verify account status or prevent provider billing. Keep `PUBLIC_REGISTRATION_ENABLED=false` until you are ready to support new hosted tenants and their usage.
 
-The dashboard shows configured video-second and per-call credit caps, plus Hugging Face's provider-reported GPU seconds and runs when available. Gemini and Groq remaining quotas are marked unavailable. GPU runtime seconds, generated-video seconds and app credits are distinct units. `FREE_TIER_CONFIRMED=false` blocks the cloud calls needed to run a reel. `true` enables them and was used for the live test. This switch cannot change a provider account plan or prevent billing. Unknown provider costs remain unreported in the audit log instead of being recorded as zero. Existing budget rows preserve usage on restart, so editing `.env` does not reset them.
+The dashboard shows configured video-second and per-call credit caps, plus Hugging Face's provider-reported GPU seconds and runs when available. Gemini and Groq remaining quotas are marked unavailable. GPU runtime seconds, generated-video seconds and app credits are distinct units. Either provider switch being `false` blocks cloud calls. Both switches being `true` enables them but cannot change a provider account plan or prevent billing. Unknown provider costs remain unreported in the audit log instead of being recorded as zero. Existing budget rows preserve usage on restart, so editing `.env` does not reset them.
 
 ## Supabase database setup
 
-The app now requires cloud PostgreSQL for normal development and production startup. It no longer silently falls back to an embedded database. `DATABASE_URL` in your local `.env` is the Supabase session-pooler URI. The app creates a private `grapes` database schema on first connection and runs its idempotent schema initialization. You do not need to create tables in the Supabase SQL Editor or set up Supabase Auth. The app uses its own login records, and only the backend database connection can access them. The schema initialization revokes access to its tables from the Supabase `anon` and `authenticated` roles.
+Hosted mode requires cloud PostgreSQL; it never silently falls back to embedded storage. For local use, `LOCAL_DEMO_MODE=true` explicitly selects persistent PGlite instead and disables hosted media storage and provider calls. In hosted mode, `DATABASE_URL` in your local `.env` is the Supabase session-pooler URI. The app creates a private `grapes` database schema on first connection and runs its idempotent schema initialization. You do not need to create tables in the Supabase SQL Editor or set up Supabase Auth. The app uses its own login records, and only the backend database connection can access them. The schema initialization revokes access to its tables from the Supabase `anon` and `authenticated` roles.
 
 Node refused the pooler's certificate chain on this computer until a trusted database CA is configured. Keep TLS certificate verification enabled. In the Supabase dashboard:
 
@@ -59,6 +87,8 @@ No SQL editor action is required. Do not turn off certificate validation if the 
 Supabase PostgreSQL stores app metadata, and a private Supabase Storage bucket stores product photos, generated clips, composed shots and finished reels. Set `SUPABASE_URL` and the server-only `SUPABASE_SECRET_KEY` in `backend/.env`. `SUPABASE_PUBLISHABLE_KEY` is intended for public clients and is not used for private backend storage access. The backend creates/verifies the private bucket named by `SUPABASE_STORAGE_BUCKET` (default `grapes-media`) and migrates available existing asset records at startup. Authenticated app routes stream cloud files after checking the signed-in tenant. FFmpeg uses `%TEMP%/grapes-media` as a working cache. `MEDIA_DIR` is only used for local fallback when Supabase Storage is not configured.
 
 ## Worker and media settings
+
+**Container deployment.** Build with `docker build -t grapes:local .`. Use the same image with `PROCESS_ROLE=web` and `PROCESS_ROLE=worker`, or run both workloads together with `PROCESS_ROLE=all`. For split services, configure the same PostgreSQL database and private Supabase Storage bucket. Set `FRONTEND_URL` to the external HTTPS origin. Mount the database CA when configured and inject credentials from the host's secret store. The Linux image installs FFmpeg and defaults to ElevenLabs, with `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` required for cloud narration. Azure Pipelines configuration is included for build, test and container build.
 
 `const worker = new Worker(db, config, graph)` creates a background queue consumer inside the NestJS backend process. It is not a separate machine or Node.js worker thread. When `WORKER_ENABLED=true`, it polls PostgreSQL for queued work, claims jobs transactionally, runs the LangGraph workflow and writes the result back to the database. The lock lease lets another process resume a job after a backend crash. Finished shot files are reused during graph replay. `WORKER_CONCURRENCY` controls how many product jobs this backend runs at once. The database still gates video calls independently. Set `WORKER_ENABLED=false` to leave the API up while pausing queue processing.
 
@@ -85,13 +115,17 @@ flowchart TD
   DB --> Review[Review queue and shot redo]
 ```
 
-The batch graph runs the Planner. Each selected product gets a reel graph with Director, Budget, media/critic and assembly nodes. Gemini outputs are parsed and validated before use. The backend enforces product ownership, selection count, shot roles and duration, and budget limits. Product jobs can run concurrently while reservations are serialized in the database. A reviewer comment produces a new version of only the chosen shot, then the reel is assembled again from the current three shot assets.
+The older hosted backend still contains its multi-agent and three-shot workflow for compatibility with prior runs. It is not the active product flow. The local catalog-video flow uses one reusable template and deterministic FFmpeg rendering.
 
-Job rows, completed shot assets and AI call outcomes are stored in PostgreSQL. Replaying the graph after a worker lease expires reuses those outputs. This prototype does not use a LangGraph checkpointer to resume in the middle of a node. A provider submission with an unknown outcome is held for human reconciliation, since the configured Gradio integration does not guarantee a recoverable provider job ID. It will not automatically resubmit that uncertain request. Completed real provider calls are reused from the call ledger.
+The legacy hosted workflow stores job, shot, provider and retry state in PostgreSQL. The active local flow stores catalog, template, SKU render, review and feed-link state in PGlite and local files. Local render/export requests do not call model providers.
 
-The generated music bed is a simple synthesized tone generated by FFmpeg. It is original local audio and can be replaced with an appropriately licensed track in a later iteration. Review the output for musical quality before submitting.
+The product videos are silent source-photo motion. Audio, voice and AI generation are outside the active product scope.
 
 ## Verification
+
+For bounded agent delegation, persistent LangGraph checkpoints, Jaeger traces, Prometheus/Grafana runtime SLOs, alert rules, and the visual-identity evaluation/release gate, see [AI evaluation and production observability](docs/ai-evals-observability.md).
+
+For the role-by-role implementation audit, measured critic evaluation results, release decision, and current limitations, see [Impact/2026-12-07-role-requirements-audit.md](Impact/2026-12-07-role-requirements-audit.md).
 
 ```powershell
 npm test
@@ -102,30 +136,11 @@ The automated checks exercise session-derived brand isolation, duplicate batch s
 
 For real acceptance, configure providers, import a catalog, and run a batch. Inspect every source image and generated shot, review the persisted provider logs and reservations, play and download all five reels, and verify at least two separate reels contain an accepted real image-to-video shot. Create a known changed-product example and confirm the actual vision critic flags it. Exercise a shot redo and verify the other two asset IDs stay unchanged. Capture the requested screen recording and test output. Do not describe a fallback motion shot as generated video.
 
-## What to do next
+## Product priorities
 
-### Features to work on
+1. Deploy the current catalog/template/review/feed flow and verify it against the public API before inviting merchants.
+2. Run a hosted feed test with three owned product images and verify Meta can fetch each `video[0].url` without a login.
+3. Check item-ID matching, price/discount formatting and unavailable-product removal with a merchant Shopify export.
+4. Measure preview completion, approval rate and refresh time before discussing paid pilots or catalog-size pricing.
 
-- Add music support beyond the current synthesized audio bed.
-- Complete end-to-end testing of CSV import and enable CSV upload in the interface.
-- Allow another set of ads to be generated from the same catalog, including repeated products, with an explicit new-batch action.
-- Add transitions between shots.
-- Support more image-to-video models and providers. The current integration uses Hugging Face because of cost constraints.
-- Add Redis.
-- Add UI loading indicators for ongoing actions.
-
-### Known status and error-reporting issues
-
-- Dashboard status updates are unstable. Work can be retrying while the dashboard continues to show “Needs human review”. Synchronize job, reel and shot status with the active operation.
-- Stop automatic retries once work enters a needs-human-attention state. Further attempts should require an explicit user action.
-- Attach errors to the shot and version that failed. An uncertain hero generation can currently appear alongside an error on a hook whose video has already been created. Completed shots should retain their completed status.
-- Make uncertain image-to-video errors actionable in the UI and logs. Record the failing stage, the provider or application component that raised the error, the underlying error message, and whether generation was submitted, returned a result, or failed during download. Include the related job, shot, version and provider-call identifiers so the failure can be traced.
-
-## Boundaries and next steps
-
-- The app is a local demo, not a hardened multi-user deployment. Production needs a shared persistent login rate limiter, secure secret management, object storage, and more extensive authorization and security testing.
-- Hugging Face Spaces differ in input/output schema and can sleep, change, or become unavailable. The dashboard periodically reads ZeroGPU account quota, while GPU-time quotas themselves are not reserved by the app.
-- Submitted or timed-out Gradio calls cannot currently be reconciled by job ID through the adapter. Unknown outcomes hold capacity and need manual investigation. The app does not yet provide a reconciliation screen.
-- A second batch from the exact same imported catalog is intentionally deduplicated in this prototype. Importing changed catalog content creates a new catalog.
-- Retry and visual critic tests use simulated failures. Real model accuracy is probabilistic and requires human inspection. The system does not certify that a passing clip has preserved every product detail.
-- The simple product choices and visual treatment should be improved after real-provider testing. Track actual free-tier provider balances and timestamps where the chosen APIs expose them.
+The current local mode is single-machine and its feed links are not public. The Vercel and Render deployments have not picked up these source changes. Direct campaign publishing, scheduled Shopify sync and paid generation are not part of v1.

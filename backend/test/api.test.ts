@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 test('HTTP sessions isolate catalogs and repeated batch requests create one job',async()=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'grapes-api-'));
   const port=21000+Math.floor(Math.random()*20000);
-  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false',GEMINI_API_KEY:'fixture',GROQ_API_KEY:'fixture',TTS_PROVIDER:'elevenlabs',ELEVENLABS_API_KEY:'fixture',ELEVENLABS_VOICE_ID:'fixture',SUPABASE_URL:'',SUPABASE_SECRET_KEY:''},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',LIVE_PROVIDER_CALLS_ENABLED:'true',PUBLIC_REGISTRATION_ENABLED:'true',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false',GEMINI_API_KEY:'fixture',GROQ_API_KEY:'fixture',TTS_PROVIDER:'elevenlabs',ELEVENLABS_API_KEY:'fixture',ELEVENLABS_VOICE_ID:'fixture',SUPABASE_URL:'',SUPABASE_SECRET_KEY:''},stdio:['ignore','pipe','pipe']});
   let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   const root=`http://127.0.0.1:${port}/api`;
   try {
@@ -85,7 +85,7 @@ test('HTTP sessions isolate catalogs and repeated batch requests create one job'
 test('a paused cloud configuration rejects batch creation before queuing work',async()=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'grapes-paused-api-'));
   const port=21000+Math.floor(Math.random()*10000);
-  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'false',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false'},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'false',PUBLIC_REGISTRATION_ENABLED:'true',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false'},stdio:['ignore','pipe','pipe']});
   let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   const root=`http://127.0.0.1:${port}/api`;
   try {

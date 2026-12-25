@@ -33,6 +33,9 @@ export class Calls {
   async run<T>(spec: CallSpec, perform: (attempt: number, context: {
     requestId?: string; startedAt: number; saveRequestId: (requestId: string) => Promise<void>;
   }) => Promise<{ value: T; outputUnits?: object; requestId?: string }>): Promise<T> {
+    if (this.config.LIVE_PROVIDER_CALLS_ENABLED !== 'true' || this.config.FREE_TIER_CONFIRMED !== 'true') {
+      throw new Error('Live provider calls are disabled. Enable them only after verifying the selected account and its usage limits.');
+    }
     const started=Date.now();
     return telemetryTracer.startActiveSpan('provider.call',{attributes:{'provider.name':spec.provider,'gen_ai.operation.name':spec.operation,'gen_ai.request.model':spec.model,'app.run_id':spec.context?.runId||'','app.job_id':spec.context?.jobId||'','app.graph_node':spec.context?.graphNode||''}},async span=>{
       let status='succeeded';

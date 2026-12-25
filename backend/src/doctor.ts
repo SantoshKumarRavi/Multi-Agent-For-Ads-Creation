@@ -10,6 +10,8 @@ import { Storage } from './storage.js';
 const c=loadConfig(), r=readiness(c);
 console.log('Configuration check');
 console.log('Database:',c.DATABASE_URL?'Supabase PostgreSQL session pooler, TLS certificate verification enabled':'in-memory test database');
+console.log('Hosted registration:',c.PUBLIC_REGISTRATION_ENABLED==='true'?'enabled':'closed');
+console.log('Live provider calls:',c.LIVE_PROVIDER_CALLS_ENABLED==='true'&&c.FREE_TIER_CONFIRMED==='true'?'enabled by operator switches':'blocked by operator switches');
 const storage=new Storage(c);
 console.log('Media storage:',storage.enabled?`private Supabase Storage bucket ${c.SUPABASE_STORAGE_BUCKET}`:`local directory ${c.MEDIA_DIR}`);
 if(storage.enabled) console.log('Temporary media work cache:',path.join(process.env.TEMP||process.env.TMP||'system temp','grapes-media'));

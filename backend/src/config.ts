@@ -10,11 +10,12 @@ export const configSchema = z.object({
   HOST: z.string().default('127.0.0.1'), PROCESS_ROLE: z.enum(['web','worker','all']).default('all'),
   FRONTEND_URL: z.string().url().default('http://localhost:5173'),
   NODE_ENV: z.string().default('development'),
-  PUBLIC_REGISTRATION_ENABLED: z.enum(['true','false']).default('true'),
+  PUBLIC_REGISTRATION_ENABLED: z.enum(['true','false']).default('false'),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().default(''), OTEL_SERVICE_NAME: z.string().default('catalog-to-reels'),
   METRICS_TOKEN: z.string().default(''),
   MEDIA_DIR: z.string().default('./media'), WORKER_CONCURRENCY: positive(2),
   WORKER_ENABLED: z.string().default('true'), FREE_TIER_CONFIRMED: z.string().default('false'),
+  LIVE_PROVIDER_CALLS_ENABLED: z.enum(['true','false']).default('false'),
   GEMINI_API_KEY: z.string().default(''), GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
   GEMINI_FALLBACK_MODEL: z.string().trim().default('gemini-3.1-flash-lite'),
   OPENROUTER_API_KEY: z.string().default(''), OPENROUTER_ENABLED: z.enum(['true', 'false']).default('false'),
@@ -63,6 +64,7 @@ export function loadConfig(overrides: Record<string, unknown> = {}): Config {
 // Used by /api/health and the UI to explain which cloud rendering capabilities are currently enabled.
 export function readiness(c: Config) {
   const missing: string[] = [];
+  if (c.LIVE_PROVIDER_CALLS_ENABLED !== 'true') missing.push('LIVE_PROVIDER_CALLS_ENABLED');
   if (c.FREE_TIER_CONFIRMED !== 'true') missing.push('FREE_TIER_CONFIRMED');
   if (!c.GEMINI_API_KEY && !(c.OPENROUTER_ENABLED === 'true' && c.OPENROUTER_API_KEY)) missing.push('An agent model provider');
   if (!c.GROQ_API_KEY) missing.push('GROQ_API_KEY');
@@ -81,5 +83,5 @@ export function readiness(c: Config) {
     if (!Array.isArray(JSON.parse(c.HF_OUTPUT_PATH))) videoMissing.push('HF_OUTPUT_PATH');
     if (c.HF_SPACE_URL && !/^https:\/\/[a-z0-9-]+\.hf\.space\/?$/.test(c.HF_SPACE_URL)) videoMissing.push('HF_SPACE_URL must be a hf.space HTTPS origin');
   } catch { videoMissing.push('HF_INPUT_TEMPLATE / HF_OUTPUT_PATH JSON'); }
-  return { missing, videoMissing, canRender: !missing.length, canGenerateVideo: !missing.length && !videoMissing.length };
+  return { missing, videoMissing, canRender: !missing.length, canGenerateVideo: !missing.length && !videoMissing.length, canRegister: c.PUBLIC_REGISTRATION_ENABLED === 'true' };
 }

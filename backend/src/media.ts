@@ -119,8 +119,8 @@ export class Media {
   }
   // Still-photo fallback animation; tracked as cheap_motion so it is never counted as genuine I2V.
   async cheap(source: string, output: string, duration: number) {
-    const { RENDER_WIDTH:w, RENDER_HEIGHT:h } = this.c;
-    await run(this.c.FFMPEG_PATH,['-y','-loop','1','-i',source,'-vf',`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,zoompan=z='min(zoom+0.00015,1.035)':d=${duration*25}:s=${w}x${h}:fps=25,format=yuv420p`,'-t',String(duration),'-an','-c:v','libx264','-preset','veryfast',output],{ timeout: 240000, maxBuffer: 1024*1024 });
+    const { RENDER_WIDTH:w, RENDER_HEIGHT:h, RENDER_FPS:fps } = this.c;
+    await run(this.c.FFMPEG_PATH,['-y','-loop','1','-i',source,'-vf',`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,zoompan=z='min(zoom+0.00015,1.035)':d=${duration*fps}:s=${w}x${h}:fps=${fps},format=yuv420p`,'-t',String(duration),'-an','-c:v','libx264','-preset','veryfast',output],{ timeout: 240000, maxBuffer: 1024*1024 });
   }
   // Reserve budget, submit the original image to Gradio, record the provider call, then download its clip.
   // Unknown post-submission outcomes are handled conservatively to avoid silently duplicating generations.
@@ -291,7 +291,7 @@ export class Media {
         await sharp(logoBytes,{limitInputPixels:10000000}).rotate().resize({width:180,height:100,fit:'inside',withoutEnlargement:true}).png().toFile(logoPath);
       }
       await reportProgress(this.db,tenant,shot.id,'composition','Rendering a silent local preview with the supplied product photo and catalog text.');
-      const baseFilter=`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=25,tpad=stop_mode=clone:stop_duration=${shot.plan.durationSeconds},subtitles=filename='${quote(subtitle)}'`;
+      const baseFilter=`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=${this.c.RENDER_FPS},tpad=stop_mode=clone:stop_duration=${shot.plan.durationSeconds},subtitles=filename='${quote(subtitle)}'`;
       const args=['-y','-i',visual];
       if(logoPath) args.push('-loop','1','-i',logoPath,'-filter_complex',`[0:v]${baseFilter}[base];[1:v]format=rgba[logo];[base][logo]overlay=W-w-44:44:shortest=1,format=yuv420p[out]`,'-map','[out]');
       else args.push('-vf',`${baseFilter},format=yuv420p`);
@@ -326,7 +326,7 @@ export class Media {
     const {RENDER_WIDTH:w,RENDER_HEIGHT:h}=this.c;
     await reportProgress(this.db,tenant,shot.id,'composition','Rendering the shot with narration, captions and the music bed.');
     await run(this.c.FFMPEG_PATH,['-y','-i',visual,'-i',audio,'-f','lavfi','-i',`sine=frequency=220:sample_rate=44100:duration=${shot.plan.durationSeconds}`,
-      '-filter_complex',`[0:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=25,tpad=stop_mode=clone:stop_duration=${duration},subtitles=filename='${quote(subtitle)}',format=yuv420p[v];[2:a]volume=0.015,afade=t=in:d=0.4,afade=t=out:st=${Math.max(0,shot.plan.durationSeconds-0.5)}:d=0.5[m];[1:a]atempo=${rate.toFixed(5)},apad,volume=1.0[a];[a][m]amix=inputs=2:duration=first:normalize=0[mix]`,
+      '-filter_complex',`[0:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=${this.c.RENDER_FPS},tpad=stop_mode=clone:stop_duration=${duration},subtitles=filename='${quote(subtitle)}',format=yuv420p[v];[2:a]volume=0.015,afade=t=in:d=0.4,afade=t=out:st=${Math.max(0,shot.plan.durationSeconds-0.5)}:d=0.5[m];[1:a]atempo=${rate.toFixed(5)},apad,volume=1.0[a];[a][m]amix=inputs=2:duration=first:normalize=0[mix]`,
       '-map','[v]','-map','[mix]','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast','-c:a','aac','-ar','44100','-ac','2',output],{timeout:300000,maxBuffer:1024*1024});
     return output;
   }

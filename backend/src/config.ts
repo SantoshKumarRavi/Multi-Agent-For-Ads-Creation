@@ -36,6 +36,7 @@ export const configSchema = z.object({
   FFMPEG_PATH: z.string().default('ffmpeg'), FFPROBE_PATH: z.string().default('ffprobe'),
   RENDER_WIDTH: z.coerce.number().int().positive().default(720),
   RENDER_HEIGHT: z.coerce.number().int().positive().default(1280), CAPTION_FONT: z.string().default('Arial'),
+  RENDER_FPS: z.coerce.number().int().min(15).max(60).default(30),
 });
 export type Config = z.infer<typeof configSchema>;
 // Used by the server and utility scripts; validates required DB/TLS/render settings and resolves local paths.

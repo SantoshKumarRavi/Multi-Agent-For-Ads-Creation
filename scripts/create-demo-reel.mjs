@@ -53,12 +53,12 @@ try {
   const frame = path.join(scratch, 'template.png');
   await sharp(Buffer.from(templateSvg())).png().toFile(frame);
   await copyFile(frame, posterPath);
-  execFileSync(ffmpeg, ['-y','-loop','1','-framerate','25','-i',frame,
-    '-vf',"scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,zoompan=z='min(zoom+0.00012,1.025)':d=300:s=720x1280:fps=25,format=yuv420p",
+  execFileSync(ffmpeg, ['-y','-loop','1','-framerate','30','-i',frame,
+    '-vf',"scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,zoompan=z='min(zoom+0.00012,1.025)':d=360:s=720x1280:fps=30,format=yuv420p",
     '-t','12','-an','-c:v','libx264','-preset','veryfast','-crf','19','-pix_fmt','yuv420p','-movflags','+faststart',reelPath],{stdio:'inherit'});
-  const probe=execFileSync(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-show_entries','format=duration','-show_entries','stream=width,height,codec_name','-of','json',reelPath],{encoding:'utf8'});
+  const probe=execFileSync(process.env.FFPROBE_PATH||'ffprobe',['-v','error','-show_entries','format=duration','-show_entries','stream=width,height,codec_name,r_frame_rate','-of','json',reelPath],{encoding:'utf8'});
   const info=JSON.parse(probe);
-  if(!info.streams?.some(stream=>stream.codec_name==='h264'&&stream.width===720&&stream.height===1280)||Math.abs(Number(info.format.duration)-12)>0.12)throw new Error('Sample reel did not pass the 720x1280 H.264 12-second media check.');
+  if(!info.streams?.some(stream=>stream.codec_name==='h264'&&stream.width===720&&stream.height===1280&&stream.r_frame_rate==='30/1')||Math.abs(Number(info.format.duration)-12)>0.12)throw new Error('Sample reel did not pass the 720x1280 H.264 30-fps 12-second media check.');
   console.log(`Created ${path.relative(root,reelPath)} (${Number(info.format.duration).toFixed(2)} s, silent single-template sample).`);
 } finally {
   await rm(scratch,{recursive:true,force:true});

@@ -270,7 +270,8 @@ export class Media {
   // Add narration, aligned captions, and the chosen visual into one vertical shot video.
   async composeShot(tenant: string, reel: string, shot: any, visual: string,context?:CallContext) {
     const dir = await this.folder(tenant,reel); const output = path.join(dir,`${shot.id}-composed.mp4`);
-    if (this.c.LOCAL_DEMO_MODE === 'true') {
+    const templateFlow=!!shot.plan?.template&&typeof shot.plan.template==='object'&&['brandName','logoUrl','brandColor','benefitLine'].some(key=>Object.hasOwn(shot.plan.template,key));
+    if (this.c.LOCAL_DEMO_MODE === 'true' || templateFlow) {
       const template=shot.plan.template||{};
       const clean=(x:string)=>x.replace(/[{}\\\r]/g,' ').replace(/\n/g,'\\N').slice(0,240);
       const margin=Math.round(this.c.RENDER_HEIGHT*0.075);

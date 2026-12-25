@@ -11,7 +11,12 @@ const productSchema = z.object({ source_id: z.string().min(1).max(300), title: z
   tags: z.array(z.string()).default([]), compare_at_price: z.coerce.number().nonnegative().nullable().default(null),
   created_at: z.string().nullable().default(null), description: z.string().max(4000).default(''), available: z.boolean().default(true) });
 export type ProductFacts = z.infer<typeof productSchema>;
-export const stores = { default: 'https://mock.shop/api' };
+const sampleCatalog = [
+  { source_id:'FORME-101',title:'Daily Dew Moisturizer',price:26,currency:'USD',image_url:'https://catalog-to-reels.vercel.app/demo-products/daily-dew.svg',tags:['skincare','moisturizer'],compare_at_price:34,description:'A lightweight daily moisturizer.' },
+  { source_id:'FORME-102',title:'Cloud Cleanser',price:18,currency:'USD',image_url:'https://catalog-to-reels.vercel.app/demo-products/cloud-cleanser.svg',tags:['skincare','cleanser'],compare_at_price:null,description:'A gentle everyday face cleanser.' },
+  { source_id:'FORME-103',title:'Sun Veil SPF 30',price:24,currency:'USD',image_url:'https://catalog-to-reels.vercel.app/demo-products/sun-veil.svg',tags:['skincare','sunscreen'],compare_at_price:28,description:'A lightweight daily mineral sunscreen.' },
+];
+export const stores = { default: 'sample-catalog' };
 // Catalog service instantiated by main.ts; both import routes normalize into the same persisted product model.
 export class Catalog {
   constructor(private db: Database) {}
@@ -116,30 +121,9 @@ export class Catalog {
     return { catalogId, changedProductIds, unavailableProductIds, unchanged: products.length-changedProductIds.length-unavailableProductIds.length,
       imported: products.length, message: changedProductIds.length ? `${changedProductIds.length} available SKU(s) changed and are ready to re-render.` : 'Catalog synced; no available products changed.' };
   }
-  // Fetch at most 100 products using the allowlisted mock.shop endpoint and its cursor pagination.
+  // Import a stable, synthetic catalog without any external API or model calls.
   async mock(tenant: string, store: keyof typeof stores) {
     if (!(store in stores)) throw new HttpException('Unknown demo store', 400);
-    const all: unknown[] = []; let cursor: string | null = null;
-    while (all.length < 100) {
-      const query = `query Catalog($cursor: String) { products(first: 25, after: $cursor) { edges { node {
-        id title description tags createdAt featuredImage { url } variants(first: 1) { edges { node {
-        price { amount currencyCode } compareAtPrice { amount } } } } } } pageInfo { hasNextPage endCursor } } }`;
-      const response = await fetch(stores[store], { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, variables: { cursor } }), signal: AbortSignal.timeout(30000) });
-      if (!response.ok) throw new HttpException('mock.shop returned HTTP ' + response.status, 502);
-      const body: any = await response.json();
-      if (body.errors || !body.data?.products) throw new HttpException('mock.shop schema error. Use CSV or inspect the current endpoint schema.', 502);
-      for (const { node: n } of body.data.products.edges) {
-        const v = n.variants.edges[0]?.node;
-        if (!n.featuredImage?.url || !v) continue;
-        all.push({ source_id: n.id, title: n.title, price: v.price.amount, currency: v.price.currencyCode,
-          image_url: n.featuredImage.url, tags: n.tags, compare_at_price: v.compareAtPrice?.amount ?? null,
-          created_at: n.createdAt, description: n.description?.slice(0,4000) || '' });
-      }
-      const page = body.data.products.pageInfo;
-      if (!page.hasNextPage || !page.endCursor || page.endCursor === cursor) break;
-      cursor = page.endCursor;
-    }
-    return this.save(tenant, 'mock.shop catalog', 'mock.shop:' + store, all.slice(0,100));
+    return this.save(tenant,'FORME sample catalog','sample:forme-v1',sampleCatalog);
   }
 }

@@ -6,13 +6,13 @@ Catalog-to-video workflow for Shopify products: **Connect catalog → Build one 
 
 The product flow now imports a Shopify-style CSV, stores a reusable brand template, refreshes an existing catalog by stable item ID, reports changed and unavailable SKUs, and renders one reviewable MP4 per selected SKU. The feed export uses Meta's `video[0].url` field and includes only approved, available products. See [the Hunch Accelerator product reference](marketing/market-analysis-2026-12-25.md).
 
-The signed-out preview source includes a clickable walkthrough of catalog, template, SKU preview, and feed export, plus a 12-second silent sample reel made from original vector artwork and synthetic product data. It is illustrative, not an AI output or customer result. Hosted sign-in remains closed and the current source changes have not been published; see the [production release guide](docs/production-release.md) before treating them as live.
+The production site has a synthetic walkthrough and a silent sample reel. The active catalog-template workflow also has a built-in sample catalog with original product artwork. Its hosted render path uses deterministic FFmpeg and does not call AI or paid media providers. The backend release still needs the Render Blueprint sync before public sign-up and real catalog runs are available; see the [production release guide](docs/production-release.md).
 
 `npm test` uses fake providers for failure and recovery scenarios. Provider-specific smoke tests and the live batch were also run. A process-kill test while an external request is in flight and the requested screen recording are still outstanding.
 
 ## Quick start
 
-The signed-out start screen includes a no-login walkthrough of catalog → template → SKU preview → feed. It does not create a workspace or call a model.
+The signed-out start screen includes a no-login walkthrough and sample reel. After the hosted backend release, create a free workspace to run the sample catalog or upload a Shopify CSV through template, approval, and feed export.
 
 Requirements are Node.js 22 or newer and FFmpeg with `ffmpeg`, `ffprobe`, libx264 and libass on PATH. Run the following from the project root in PowerShell.
 
@@ -38,7 +38,7 @@ npm run doctor
 npm start
 ```
 
-The local workspace is at http://127.0.0.1:3000. The deployment build should set `VITE_WORKSPACE_ENABLED=false` so the public page does not expose local-workspace controls.
+The local workspace is at http://127.0.0.1:3000. Set `VITE_WORKSPACE_ENABLED=true` in the production frontend build only when the Render service has synced the Hunch template renderer and public registration settings.
 
 On Windows, run `npm run setup:piper` and configure `PIPER_EXECUTABLE` and `PIPER_MODEL_PATH` for local narration. Run `npm run seed` to create ten test accounts. Their generated credentials are written to `backend/.env` under `TEST_USER_A_*` through `TEST_USER_J_*`. Existing accounts and passwords are preserved on repeated runs. Each account has its own brand workspace.
 

@@ -15,6 +15,7 @@ const criticSchema = z.object({ verdict: z.enum(['pass', 'fail', 'uncertain']), 
   shape: z.string(), colour: z.string(), logo: z.string(), text: z.string(), explanation: z.string() });
 const claimsReviewSchema = z.object({ verdict:z.enum(['pass','revise','uncertain']), findings:z.array(z.object({ordinal:z.number().int().min(1).max(3),status:z.enum(['supported','unsupported','uncertain']),issue:z.string().max(300)})).length(3), summary:z.string().max(500) });
 const claimsReviewStepSchema=z.object({action:z.enum(['tool','final']),toolName:z.enum(['get_product_facts','get_shot_plans']).nullable(),ordinal:z.number().int().min(1).max(3).nullable(),review:claimsReviewSchema.nullable(),reason:z.string().max(300)}).strict();
+const hasCatalogTemplate=(value:any)=>!!value&&typeof value==='object'&&['brandName','logoUrl','brandColor','benefitLine'].some(key=>Object.hasOwn(value,key));
 // Normalize LangChain's possible response shapes; ask() then validates the result before workflow use.
 function parsedModelOutput(response:any) {
   if(response.parsed!=null) return response.parsed;
@@ -92,9 +93,9 @@ export class Agents {
     if (new Set(result.selected.map(p => p.productId)).size !== 5 || result.selected.some(p => !ids.has(p.productId))) throw new Error('Planner returned duplicate or unknown products.');
     return result;
   }
-  // Local single-template mode repeats one catalog-grounded layout across three short motion cuts.
+  // A single-template catalog batch uses a deterministic product-card plan and never needs an AI call.
   async director(tenant: string, reelId: string, product: any, model?: string,context?:CallContext) {
-    if (this.config.LOCAL_DEMO_MODE === 'true') {
+    if (this.config.LOCAL_DEMO_MODE === 'true' || hasCatalogTemplate(product.template)) {
       const title=String(product.title||'Product').trim().slice(0,80);
       const price=Number(product.price);
       const currency=String(product.currency||'').toUpperCase();
@@ -137,8 +138,8 @@ export class Agents {
     criticResults.inc({verdict:result.verdict,model:model||this.config.GEMINI_MODEL});
     return result;
   }
-  async reviewClaims(tenant:string,reelId:string,tools:ClaimsReviewTools,model?:string,context?:CallContext,reviewRound=0):Promise<{review:ClaimsReview;toolCalls:AgentToolEvent[]}>{
-    if (this.config.LOCAL_DEMO_MODE === 'true') return {review:{verdict:'pass',findings:[1,2,3].map(ordinal=>({ordinal,status:'supported' as const,issue:'Local template uses only the product title and catalog price fields.'})),summary:'Local template uses catalog fields and generic calls to action.'},toolCalls:[]};
+  async reviewClaims(tenant:string,reelId:string,tools:ClaimsReviewTools,model?:string,context?:CallContext,reviewRound=0,templateFlow=false):Promise<{review:ClaimsReview;toolCalls:AgentToolEvent[]}>{
+    if (this.config.LOCAL_DEMO_MODE === 'true' || templateFlow) return {review:{verdict:'pass',findings:[1,2,3].map(ordinal=>({ordinal,status:'supported' as const,issue:'Template text uses only the catalog title, price and brand fields.'})),summary:'The fixed product-card template uses catalog fields and a generic benefit line.'},toolCalls:[]};
     const toolCalls:AgentToolEvent[]=[],toolResults:Record<string,unknown>={};
     const availableTools=[{name:'get_product_facts',description:'Read the tenant-scoped catalog facts for the product being reviewed; takes no arguments.'},{name:'get_shot_plans',description:'Read the three current shot plans in ordinal order; takes no arguments.'}];
     const maxSteps=5;
@@ -171,7 +172,7 @@ export class Agents {
     throw new Error(`Claims Reviewer exceeded its ${maxSteps}-step tool-use limit.`);
   }
   async refineShots(tenant:string,reelId:string,product:unknown,shots:{ordinal:number;plan:ShotPlan}[],review:ClaimsReview,model?:string,context?:CallContext){
-    if (this.config.LOCAL_DEMO_MODE === 'true') return shots.map(shot=>shot.plan);
+    if (this.config.LOCAL_DEMO_MODE === 'true' || hasCatalogTemplate((product as any)?.template)) return shots.map(shot=>shot.plan);
     const result=await this.ask(tenant,`${reelId}:director-refine:${context?.jobId||'run'}`,'director_refinement',agentPrompts.director_refinement,{product,shots,review},directorSchema,[],model,context);
     const ordered=[...result.shots].sort((a,b)=>['hook','hero','cta'].indexOf(a.type)-['hook','hero','cta'].indexOf(b.type));
     if(ordered.map(s=>s.type).join(',')!=='hook,hero,cta'||ordered.some((s,i)=>s.durationSeconds!==shots[i]?.plan.durationSeconds)||ordered.reduce((n,s)=>n+s.durationSeconds,0)<10||ordered.reduce((n,s)=>n+s.durationSeconds,0)>15)throw new Error('Director refinement changed shot roles or duration constraints.');

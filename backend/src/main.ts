@@ -220,21 +220,22 @@ class Api {
       }
       // Batch creation is intentionally fast: persist an idempotent batch and queue job; worker performs slow work later.
       if (method === 'POST' && route === '/batches') {
-        if (!readiness(config).canRender) throw new HttpException('Provider settings are missing. Check /api/health before starting a batch.',409);
         const p=z.object({catalogId:z.string().uuid(),idempotencyKey:z.string().uuid(),models:modelSelections.optional(),
           videoModel:videoModelSchema.optional(),
           template:z.object({brandName:z.string().trim().max(80).default(''),logoUrl:z.string().max(2048).refine(value=>!value||value.startsWith('https://'),'Logo must use HTTPS').default(''),brandColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#657c52'),benefitLine:z.string().trim().max(100).default('Shop the collection')}).optional(),
           productIds:z.array(idSchema).min(1).max(3).refine(ids => new Set(ids).size === ids.length).optional(),
         }).parse(body);
+        const templateFlow=Boolean(p.template);
+        if (!templateFlow && !readiness(config).canRender) throw new HttpException('Provider settings are missing. Check /api/health before starting a batch.',409);
         const [prior] = await db.query('SELECT * FROM batches WHERE tenant_id=$1 AND idempotency_key=$2',[user.tenant_id,p.idempotencyKey]);
         if (prior) {
           if (prior.catalog_id !== p.catalogId) throw new HttpException('Idempotency key already belongs to another catalog',409);
           return send(prior);
         }
-        if (p.videoModel && !videoOptions(config,readiness(config).canGenerateVideo).some(option => option.id === p.videoModel)) {
+        if (!templateFlow && p.videoModel && !videoOptions(config,readiness(config).canGenerateVideo).some(option => option.id === p.videoModel)) {
           throw new HttpException('The selected video model is unavailable',400);
         }
-        const selected = await models.validate(p.models ?? {});
+        const selected = templateFlow ? {} : await models.validate(p.models ?? {});
         const result = await db.transaction(async tx => {
           const [cat]=await tx.query(`SELECT c.id, (SELECT count(*)::int FROM products p
             WHERE p.catalog_id=c.id AND p.tenant_id=c.tenant_id) AS product_count
@@ -247,7 +248,7 @@ class Api {
           } else if (cat.product_count < 5) throw new HttpException('Select at least one available SKU before rendering',400);
           const id=randomUUID();
           const [created]=await tx.query(`INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key,model_selections,product_ids,video_model,template)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (tenant_id,idempotency_key) DO NOTHING RETURNING *`,[id,user.tenant_id,p.catalogId,p.idempotencyKey,JSON.stringify(selected),p.productIds ? JSON.stringify(p.productIds) : null,p.videoModel ?? null,JSON.stringify(p.template ?? {brandName:'',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'})]);
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (tenant_id,idempotency_key) DO NOTHING RETURNING *`,[id,user.tenant_id,p.catalogId,p.idempotencyKey,JSON.stringify(selected),p.productIds ? JSON.stringify(p.productIds) : null,p.videoModel ?? null,JSON.stringify(p.template ?? {})]);
           if (!created) {
             const [existing] = await tx.query('SELECT * FROM batches WHERE tenant_id=$1 AND idempotency_key=$2',[user.tenant_id,p.idempotencyKey]);
             if (existing.catalog_id !== p.catalogId) throw new HttpException('Idempotency key already belongs to another catalog',409);

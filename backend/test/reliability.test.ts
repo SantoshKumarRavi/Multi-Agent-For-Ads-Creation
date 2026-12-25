@@ -14,6 +14,7 @@ import { Catalog } from '../src/catalog.js';
 import { Media } from '../src/media.js';
 import { Workflow } from '../src/workflow.js';
 import { Worker } from '../src/worker.js';
+import { Agents } from '../src/agents.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -199,6 +200,29 @@ test('LangGraph replay retains completed product selection and shot assets',asyn
     const current=await f.db.query('SELECT DISTINCT ON (ordinal) ordinal,asset_id,plan FROM shots WHERE reel_id=$1 ORDER BY ordinal,version DESC',[reel]);
     assert.equal(current[0].asset_id,before[0].asset_id);assert.notEqual(current[1].asset_id,before[1].asset_id);assert.equal(current[2].asset_id,before[2].asset_id);assert.equal(current[1].plan.onScreenText,'Revised');
   } finally {await f.db.close();}
+});
+// Hosted template path must render through FFmpeg while every cloud provider switch is off.
+test('hosted catalog template renders without model, voice, or video-provider calls',async()=>{
+  const folder=await mkdtemp(path.join(os.tmpdir(),'grapes-template-hosted-'));
+  const f=await fixture({MEDIA_DIR:folder,RENDER_WIDTH:'180',RENDER_HEIGHT:'320',FREE_TIER_CONFIRMED:'false',LIVE_PROVIDER_CALLS_ENABLED:'false',GEMINI_API_KEY:'',GROQ_API_KEY:'',ELEVENLABS_API_KEY:'',ELEVENLABS_VOICE_ID:''});
+  try {
+    const user=await f.user('template_hosted');
+    const catalog=await new Catalog(f.db).csv(user.tenant_id,'id,title,price,image_url,currency\nFORME-101,Daily Dew Moisturizer,26,https://example.com/daily.svg,USD','FORME sample');
+    const [product]=await f.db.query('SELECT id FROM products WHERE catalog_id=$1 AND tenant_id=$2',[catalog.id,user.tenant_id]);
+    const batch=randomUUID(),template={brandName:'FORME',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'};
+    await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key,product_ids,template) VALUES($1,$2,$3,$4,$5,$6)',[batch,user.tenant_id,catalog.id,'hosted-template-flow',JSON.stringify([product.id]),JSON.stringify(template)]);
+    const calls=new Calls(f.db,f.config),agents=new Agents(f.config,calls),media=new Media(f.config,f.db,calls,new Budget(f.db,f.config),agents);
+    const source=path.join(folder,'sample-source.png');
+    await sharp({create:{width:320,height:400,channels:3,background:'#e1d5bd'}}).png().toFile(source);
+    media.source=async()=>source;
+    const graph=new Workflow(f.db,f.config,agents,new Budget(f.db,f.config),media);
+    await graph.batch(user.tenant_id,batch);
+    const [reel]=await f.db.query('SELECT id FROM reels WHERE batch_id=$1',[batch]);
+    await graph.reel(user.tenant_id,batch,reel.id);
+    const [complete]=await f.db.query("SELECT status,review_status FROM reels WHERE id=$1",[reel.id]);
+    assert.equal(complete.status,'complete');assert.equal(complete.review_status,'pending');
+    assert.equal((await f.db.query('SELECT id FROM ai_calls')).length,0,'template rendering must not record or send provider calls');
+  } finally {await f.db.close();await rm(folder,{recursive:true,force:true});}
 });
 // Media fallback contract: output is portrait video derived from the input image and stays distinct from I2V mode.
 test('FFmpeg creates vertical still motion using the real source photo',async()=>{

@@ -78,10 +78,10 @@ test('HTTP sessions isolate catalogs and repeated batch requests create one job'
     const wideCatalog=await (await request('/catalog/csv',a,{csv:wideCsv,name:'Ten product catalog'})).json() as {id:string};
     const wideProducts=await (await request('/catalog/'+wideCatalog.id+'/products',a)).json() as {id:string}[];
     assert.equal(wideProducts.length,10);
-    const wideBatch=await request('/batches',a,{catalogId:wideCatalog.id,productIds:wideProducts.map(product=>product.id),idempotencyKey:randomUUID()});
+    const wideBatch=await request('/batches',a,{catalogId:wideCatalog.id,productIds:wideProducts.slice(0,3).map(product=>product.id),template:{brandName:'Demo',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'},idempotencyKey:randomUUID()});
     assert.equal(wideBatch.status,200);
-    assert.equal((await wideBatch.json() as {product_ids:string[]}).product_ids.length,10);
-    assert.equal((await request('/batches',a,{catalogId:wideCatalog.id,productIds:Array.from({length:11},()=>randomUUID()),idempotencyKey:randomUUID()})).status,400);
+    assert.equal((await wideBatch.json() as {product_ids:string[]}).product_ids.length,3);
+    assert.equal((await request('/batches',a,{catalogId:wideCatalog.id,productIds:wideProducts.slice(0,4).map(product=>product.id),template:{brandName:'Demo',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'},idempotencyKey:randomUUID()})).status,400);
     const graph = await (await request('/workflow',a)).json() as { reel:{ nodes:string[] } };
     assert.ok(graph.reel.nodes.includes('make_and_critic'));
   } finally {
@@ -107,7 +107,14 @@ test('a paused cloud configuration rejects batch creation before queuing work',a
     const catalog=await imported.json() as any;assert.equal(imported.status,200);
     const response=await fetch(root+'/batches',{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify({catalogId:catalog.id,idempotencyKey:randomUUID()})});
     assert.equal(response.status,409);
-    const dashboard=await(await fetch(root+'/dashboard',{headers:{cookie}})).json() as any;assert.equal(dashboard.batches.length,0);assert.equal(dashboard.jobs.length,0);
+    const sample=await fetch(root+'/catalog/mock',{method:'POST',headers:{cookie,'content-type':'application/json'},body:'{}'});
+    assert.equal(sample.status,200);const sampleCatalog=await sample.json() as any;
+    const sampleProducts=await(await fetch(root+`/catalog/${sampleCatalog.id}/products`,{headers:{cookie}})).json() as any[];
+    assert.equal(sampleProducts.length,3);assert.ok(sampleProducts.every(product=>product.image_url.includes('/demo-products/')));
+    const template={brandName:'Demo',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'};
+    const templateBatch=await fetch(root+'/batches',{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify({catalogId:sampleCatalog.id,productIds:sampleProducts.map(product=>product.id),template,idempotencyKey:randomUUID()})});
+    assert.equal(templateBatch.status,200,'deterministic catalog template batches are available while cloud providers are paused');
+    const dashboard=await(await fetch(root+'/dashboard',{headers:{cookie}})).json() as any;assert.equal(dashboard.batches.length,1);assert.equal(dashboard.jobs.length,1);
   } finally {
     child.kill();await new Promise<void>(resolve=>{if(child.exitCode!==null)resolve();else child.once('exit',()=>resolve());});
     await rm(dir,{recursive:true,force:true});

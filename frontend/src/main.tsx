@@ -50,9 +50,9 @@ const post=(url:string,body:unknown={})=>api(url,{method:'POST',body:JSON.string
 // Root screen owns session, dashboard state, selected tab/catalog, and shared action/error state.
 function App() {
   // Local React state mirrors the authenticated user and latest server snapshot; the DB remains the source of truth.
-  const [me,setMe]=useState<any>(null),[data,setData]=useState<Data|null>(null),[tab,setTab]=useState('catalog'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[authMode,setAuthMode]=useState<'login'|'register'>('login');
-  const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[brand,setBrand]=useState(''),[previewStage,setPreviewStage]=useState(0);
   const workspaceAvailable = import.meta.env.DEV || import.meta.env.VITE_WORKSPACE_ENABLED === 'true';
+  const [me,setMe]=useState<any>(null),[data,setData]=useState<Data|null>(null),[tab,setTab]=useState('catalog'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[authMode,setAuthMode]=useState<'login'|'register'>(workspaceAvailable?'register':'login');
+  const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[brand,setBrand]=useState(''),[previewStage,setPreviewStage]=useState(0);
   const [catalog,setCatalog]=useState(''),[expanded,setExpanded]=useState(''),[comments,setComments]=useState<Record<string,string>>({});
   const pendingBatches = useRef(new Map<string, { key: string; models: ModelSelection; productIds?: string[]; videoModel?: string; template: CreativeTemplate }>());
   const [creativeTemplate,setCreativeTemplate]=useState<CreativeTemplate>(()=>{try{return JSON.parse(localStorage.getItem('grapes-template')||'') as CreativeTemplate;}catch{return {brandName:'Grapes',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'};}});
@@ -90,10 +90,9 @@ function App() {
   const templateProduct=visibleProducts.find(item=>item.id===(templateProductId||visibleProductIds[0]||visibleProducts[0]?.id));
   const templateValid = /^#[0-9a-fA-F]{6}$/.test(creativeTemplate.brandColor) && (!creativeTemplate.logoUrl || (()=>{try{return new URL(creativeTemplate.logoUrl).protocol==='https:';}catch{return false;}})());
   const previousBatch = data?.batches.some(batch => batch.catalog_id === catalog);
-  const batchHelp = !selectedCatalog ? 'Connect a Shopify catalog CSV to continue.'
+  const batchHelp = !selectedCatalog ? 'Connect a Shopify catalog CSV, or start with the built-in sample catalog.'
     : !canSelectProducts ? 'Select at least one available SKU to preview.'
-    : !data?.readiness.canRender ? 'Rendering is currently unavailable.'
-    : `One reusable template will render ${visibleProductIds.length} selected SKU${visibleProductIds.length===1?'':'s'}.`;
+    : `One reusable template will render ${visibleProductIds.length} selected SKU${visibleProductIds.length===1?'':'s'} using FFmpeg. No AI or paid media calls.`;
 
   useEffect(()=>{try{localStorage.setItem('grapes-template',JSON.stringify(creativeTemplate));}catch{}},[creativeTemplate]);
   useEffect(()=>{if(!me)return;const controller=new AbortController();void api('/template',{signal:controller.signal}).then(result=>{if(!controller.signal.aborted){setCreativeTemplate(result.template);setTemplateSaved(true);}}).catch(()=>{});return()=>controller.abort();},[me]);
@@ -179,7 +178,7 @@ function App() {
         <div className="auth-intro">
           <span className="eyebrow">CATALOG TO REELS</span>
           <h1>One catalog.<br /><em>One template. Every SKU.</em></h1>
-          <p>Turn a Shopify catalog into product videos, approve each SKU, then export a supplementary feed for the campaigns you already run.</p>
+          <p>Import a catalog, apply one reusable product-video template, review each SKU, and export an approved Meta feed. No AI calls or paid media APIs.</p>
           <div className="sample-flow" aria-label="Interactive product walkthrough">
             <div className="sample-flow-head"><span>EXPLORE THE WORKFLOW</span><span>SAMPLE DATA · NO AI CALLS</span></div>
             <div className="sample-steps" role="tablist" aria-label="Walkthrough stages">
@@ -209,22 +208,22 @@ function App() {
                 </div>
               )}
             </div>
-            <p className="sample-note">Interactive walkthrough with a silent sample render made from original vector artwork. It is synthetic demo material, not an AI output or customer result. The local product workflow uses FFmpeg and makes no AI calls. Hosted sign-in is not open yet. Follow <a href="https://x.com/Santhoshbuilds">@Santhoshbuilds</a> for updates or <a href="https://docs.google.com/forms/d/e/1FAIpQLScFRTf5wyGeaAhcOBgK0i9MADsjpLet-8CWXKQICCIdGrYfag/viewform" target="_blank" rel="noreferrer">share anonymous feedback</a> (no email requested).</p>
+            <p className="sample-note">The public video above is a synthetic example. Create a workspace to import the sample catalog or your own Shopify CSV and run the actual preview, approval, and feed workflow. Product videos use FFmpeg; no AI or paid media APIs are called.</p>
           </div>
         </div>
         {workspaceAvailable ? (
           <form className="auth-card" onSubmit={event => { event.preventDefault(); void action(async () => { await post('/' + authMode, authMode === 'register' ? { username, password, brand } : { username, password }); setMe(await api('/me')); }); }}>
-            <div className="card-top"><h2>{authMode === 'login' ? 'Welcome back' : 'Create your workspace'}</h2><p>{authMode === 'login' ? 'Sign in to your brand workspace.' : 'Every account gets its own private brand.'}</p></div>
+            <div className="card-top"><h2>{authMode === 'login' ? 'Welcome back' : 'Start free'}</h2><p>{authMode === 'login' ? 'Sign in to your brand workspace.' : 'Create a private workspace. No card, AI credits, or paid API calls.'}</p></div>
             {authMode === 'register' && <label>Brand name<input value={brand} onChange={event => setBrand(event.target.value)} placeholder="Your brand" required /></label>}
             <label>Username<input value={username} onChange={event => setUsername(event.target.value)} placeholder="Enter username" required /></label>
             <label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="At least 8 characters" minLength={8} required /></label>
             {error && <div className="error">{error}</div>}
-            <button className="primary full" disabled={busy}>{authMode === 'login' ? 'Sign in' : 'Create workspace'}</button>
+            <button className="primary full" disabled={busy}>{authMode === 'login' ? 'Sign in' : 'Create free workspace'}</button>
             {(import.meta.env.DEV || import.meta.env.VITE_WORKSPACE_ENABLED === 'true') && <button type="button" className="link" onClick={() => { setError(''); setAuthMode(authMode === 'login' ? 'register' : 'login'); }}>{authMode === 'login' ? 'New here? Create an account' : 'Already have an account? Sign in'}</button>}
           </form>
         ) : (
           <div className="auth-card service-paused">
-            <div className="card-top"><span className="service-paused-label">HOSTED WORKSPACE</span><h2>Sign-in is not open yet</h2><p>This public preview is a synthetic walkthrough and silent sample reel with no AI calls. Share anonymous feedback to help shape the hosted workspace.</p></div>
+            <div className="card-top"><span className="service-paused-label">HOSTED WORKSPACE</span><h2>Sign-in is temporarily unavailable</h2><p>The interactive workspace is being prepared. The product walkthrough and sample video remain available here.</p></div>
             <a className="service-contact" href="https://x.com/Santhoshbuilds">Follow @Santhoshbuilds for updates <span aria-hidden="true">↗</span></a>
             <a className="service-contact" href="https://docs.google.com/forms/d/e/1FAIpQLScFRTf5wyGeaAhcOBgK0i9MADsjpLet-8CWXKQICCIdGrYfag/viewform" target="_blank" rel="noreferrer">Share anonymous product feedback <span aria-hidden="true">↗</span></a>
           </div>
@@ -235,7 +234,7 @@ function App() {
   );
   const reels=(data?.reels||[]).map(r=>({...r,refreshToken:`${r.status}:${r.review_status}:${r.asset_id}:${(data?.shots||[]).filter(s=>s.reel_id===r.id).map(s=>`${s.id}:${s.status}:${s.asset_id}:${s.progress?.updated_at||''}`).join(',')}`})), shots=data?.shots||[], complete=reels.filter(r=>r.status==='complete').length, genuine=reels.filter(r=>r.status==='complete'&&shots.some(s=>s.reel_id===r.id&&s.actual_mode==='video')).length, approvedCount=reels.filter(r=>r.review_status==='approved'&&r.status==='complete'&&r.available!==false).length;
   return <div className="app"><aside className="sidebar"><div className="brand"><div className="brand-mark"><Clapperboard size={19}/></div><div><strong>grapes</strong><small>CATALOG VIDEO</small></div></div><div className="workspace"><span className="avatar">{me.brand[0]?.toUpperCase()}</span><div><strong>{me.brand}</strong><small>Brand workspace</small></div><ChevronDown size={16}/></div><div className="nav-label">VIDEO WORKFLOW</div><nav><button className={tab==='catalog'?'active':''} onClick={()=>setTab('catalog')}><Library size={18}/> 1 · Catalog</button><button className={tab==='template'?'active':''} onClick={()=>setTab('template')}><Sparkles size={18}/> 2 · Template</button><button className={tab==='reels'?'active':''} onClick={()=>setTab('reels')}><Clapperboard size={18}/> 3 · Preview &amp; publish <span>{reels.length}</span></button></nav><div className="side-bottom"><div className="side-note"><Sparkles size={19}/><strong>One template. Every SKU.</strong><p>Review before adding videos to your feed.</p></div><button onClick={()=>void action(async()=>{await post('/logout');setMe(null);setData(null);setCatalog('');setProductList(undefined);setProductIds([]);setProductQuery('');pendingBatches.current.clear();setSelectedModels({});setModelLibrary(null);setModelQuery('');setVideoChoice('');})}><LogOut size={17}/> Sign out</button></div></aside>
-  <main><header><div className="breadcrumbs">Catalog video <span>/</span> {tab==='catalog'?'1 · Connect catalog':tab==='template'?'2 · Build template':'3 · Preview & publish'}</div><div className="header-right"><span className="live"><i/> {me.localMode?'LOCAL · NO AI CALLS':'HOSTED WORKSPACE'}</span><div className="user-avatar">{me.username[0]?.toUpperCase()}</div></div></header><div className="content">
+  <main><header><div className="breadcrumbs">Catalog video <span>/</span> {tab==='catalog'?'1 · Connect catalog':tab==='template'?'2 · Build template':'3 · Preview & publish'}</div><div className="header-right"><span className="live"><i/> {me.localMode?'LOCAL · NO AI CALLS':'HOSTED · NO AI CALLS'}</span><div className="user-avatar">{me.username[0]?.toUpperCase()}</div></div></header><div className="content">
   {error&&<div className="error banner"><AlertCircle size={17}/> {error}<button onClick={()=>setError('')}>×</button></div>}
   {tab==='overview'&&<><div className="heading"><div><div className="eyebrow">YOUR CREATIVE WORKSPACE</div><h1>Let’s make something <em>move.</em></h1><p>From product catalog to short-form stories, all in one place.</p></div><button className="primary" onClick={()=>setTab('catalog')}><Plus size={17}/> New batch</button></div>
   {me.localMode&&<div className="sample-note" role="status"><strong>Local mode · no provider calls.</strong> Reels use source-photo motion and silent catalog text overlays. This workspace stays on this machine.</div>}
@@ -305,7 +304,7 @@ function App() {
             <input type="file" accept=".csv,text/csv" disabled={busy||!catalog} onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(file)syncCatalog(file);}} />
           </label>
           {syncMessage&&<p role="status">{syncMessage}</p>}
-          {!!syncChangedIds.length&&<button className="outline" disabled={busy||!data?.readiness.canRender} onClick={()=>generateBatch(syncChangedIds.slice(0,3))}>Render next {Math.min(3,syncChangedIds.length)} changed SKU{Math.min(3,syncChangedIds.length)===1?'':'s'}{syncChangedIds.length>3?` · ${syncChangedIds.length-3} remain`:''}</button>}
+          {!!syncChangedIds.length&&<button className="outline" disabled={busy} onClick={()=>generateBatch(syncChangedIds.slice(0,3))}>Render next {Math.min(3,syncChangedIds.length)} changed SKU{Math.min(3,syncChangedIds.length)===1?'':'s'}{syncChangedIds.length>3?` · ${syncChangedIds.length-3} remain`:''}</button>}
         </section>
         <div className="catalog-actions">
           <p id="batch-help">{batchHelp}</p>
@@ -326,7 +325,7 @@ function App() {
         <label>Benefit line<input value={creativeTemplate.benefitLine} maxLength={100} onChange={event=>updateTemplate({benefitLine:event.target.value})} placeholder="Free shipping over $50" /></label>
         <p className="subtle">One template only. No generated scripts, avatars, voices, or model settings. A supplied logo URL is fetched only by the local renderer over public HTTPS.</p>
         {!templateValid&&<p role="alert">Use a six-digit brand colour and an optional public HTTPS logo URL.</p>}
-        <div className="template-buttons"><button className="outline" disabled={busy||!templateValid||templateSaved} onClick={saveTemplate}>{templateSaved?'Template saved':'Save template'}</button><button className="primary" disabled={busy||!visibleProductIds.length||!templateValid||!data?.readiness.canRender} onClick={()=>generateBatch()}>Render {visibleProductIds.length} selected SKU{visibleProductIds.length===1?'':'s'}</button></div>
+        <div className="template-buttons"><button className="outline" disabled={busy||!templateValid||templateSaved} onClick={saveTemplate}>{templateSaved?'Template saved':'Save template'}</button><button className="primary" disabled={busy||!visibleProductIds.length||!templateValid} onClick={()=>generateBatch()}>Render {visibleProductIds.length} selected SKU{visibleProductIds.length===1?'':'s'}</button></div>
       </section>
       <section className="panel template-preview">
         <h2>Preview any product</h2>

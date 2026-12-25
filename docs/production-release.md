@@ -86,4 +86,7 @@ The working tree now follows the public Hunch Accelerator self-serve flow: Shopi
 
 ### Demo asset refresh · December 25, 2026
 
-Regenerated `frontend/public/sample-reel.mp4` with the clean single-template product-card demo. `npm run demo:reel` succeeded; FFprobe reports H.264, 720×1280, 25 fps and 12 seconds, silent. This replaces the earlier sample image with embedded labels that overlapped the template card. `npm run build` also passed for frontend and backend. The refreshed asset remains local until the frontend is deployed.
+Regenerated `frontend/public/sample-reel.mp4` with the clean single-template product-card demo. `npm run demo:reel` succeeded; FFprobe reports H.264, 720×1280, 25 fps and 12 seconds, silent. This replaces the earlier sample image with embedded labels that overlapped the template card. `npm run build` also passed for frontend and backend. The refreshed asset was published to the production Vercel domain in deployment dpl_3t3cHmxjcL1HetzUQdfEaGu4g8ET. 
+## Production frontend published · December 25, 2026
+ 
+Deployment dpl_3t3cHmxjcL1HetzUQdfEaGu4g8ET is READY and aliased to https://catalog-to-reels.vercel.app/. Anonymous CLI checks returned HTTP 200 for the landing page and silent sample MP4. The frontend keeps hosted sign-in closed because the Render API database is still unavailable; use the separately running local demo for authenticated catalog workflow review. The backend changes were pushed to codex/grapes-interview-productization but have not been deployed to Render.

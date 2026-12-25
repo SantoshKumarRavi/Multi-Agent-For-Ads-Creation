@@ -3,6 +3,9 @@ import type { Database } from './database.js';
 
 export async function providerQuotas(db:Database,config:Config,forceRefresh=false){
   // Dashboard quota reader: refresh/caches Hugging Face data when available and marks other provider balances unavailable.
+  if(config.LOCAL_DEMO_MODE==='true')return[
+    {provider:'local-rendering',unit:'FFmpeg render jobs',source:'local',remaining:null,note:'Local source-photo motion does not use AI provider credits.'},
+  ];
   const [cached]=await db.query('SELECT * FROM provider_snapshots WHERE provider=$1',['huggingface']);
   let hf=cached?.snapshot;
   let syncedAt=cached?.synced_at;

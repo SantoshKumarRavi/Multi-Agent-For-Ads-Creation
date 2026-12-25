@@ -14,6 +14,7 @@ import type { ClaimsReview } from './agents.js';
 import { agentDelegations, fallbackShots, renderedReels, stageDuration, telemetryTracer, SpanStatusCode } from './telemetry.js';
 
 const State = Annotation.Root({ tenant: Annotation<string>, batch: Annotation<string>, reel: Annotation<string>, jobId:Annotation<string>, runId:Annotation<string>, review:Annotation<ClaimsReview|null>({reducer:(_current,next)=>next,default:()=>null}), reviewRound:Annotation<number>({reducer:(_current,next)=>next,default:()=>0}) });
+const hasCatalogTemplate=(value:any)=>!!value&&typeof value==='object'&&['brandName','logoUrl','brandColor','benefitLine'].some(key=>Object.hasOwn(value,key));
 // LangGraph orchestration instantiated by main.ts and invoked by Worker for batch, reel, retry, and redo jobs.
 export class Workflow {
   private batchGraph;
@@ -61,7 +62,7 @@ export class Workflow {
     const existing = await this.db.query('SELECT id FROM reels WHERE batch_id=$1 AND tenant_id=$2',[batch,tenant]);
     const pickedIds = b.product_ids as string[] | null;
     if (existing.length === (pickedIds?.length ?? 5)) return;
-    const products = await this.db.query('SELECT id,title,price,currency,image_url,facts FROM products WHERE catalog_id=$1 AND tenant_id=$2 ORDER BY id',[b.catalog_id,tenant]);
+    const products = await this.db.query('SELECT id,title,price,currency,image_url,facts FROM products WHERE catalog_id=$1 AND tenant_id=$2 AND available=true ORDER BY id',[b.catalog_id,tenant]);
     if (!pickedIds && products.length < 5) throw new Error('Catalog needs at least five products with photos.');
     if (pickedIds?.some(id => !products.some(product => product.id === id))) throw new Error('A selected product is no longer in the catalog.');
     const selection = pickedIds
@@ -79,7 +80,7 @@ export class Workflow {
   }
   // Fetch product facts through a tenant-scoped join; used before directing and media work.
   private async product(tenant: string,reel: string) {
-    const [r] = await this.db.query(`SELECT r.*,p.title,p.price,p.currency,p.image_url,p.facts,b.model_selections,b.video_model FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id JOIN batches b ON b.id=r.batch_id AND b.tenant_id=r.tenant_id WHERE r.id=$1 AND r.tenant_id=$2`,[reel,tenant]);
+    const [r] = await this.db.query(`SELECT r.*,p.title,p.price,p.currency,p.image_url,p.facts,b.model_selections,b.video_model,b.template FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id JOIN batches b ON b.id=r.batch_id AND b.tenant_id=r.tenant_id WHERE r.id=$1 AND r.tenant_id=$2`,[reel,tenant]);
     if (!r) throw new Error('Reel not found'); return r;
   }
   // Director graph node: create exactly three initial shot rows, but skip if this graph was already run.
@@ -88,7 +89,7 @@ export class Workflow {
     if (shots.length) return;
     const p = await this.product(tenant,reel);
     await this.db.query("UPDATE reels SET status='directing',error=NULL WHERE id=$1 AND tenant_id=$2",[reel,tenant]);
-    const result = await this.agents.director(tenant,reel,{title:p.title,price:p.price,currency:p.currency,facts:p.facts},p.model_selections?.director,{runId,jobId,batchId:batch,reelId:reel,graphNode:'director'});
+    const result = await this.agents.director(tenant,reel,{title:p.title,price:p.price,currency:p.currency,facts:p.facts,template:p.template},p.model_selections?.director,{runId,jobId,batchId:batch,reelId:reel,graphNode:'director'});
     await this.db.transaction(async tx => {
       for (const [i,shot] of result.shots.entries()) await tx.query(`INSERT INTO shots(id,tenant_id,reel_id,ordinal,plan,decision) VALUES($1,$2,$3,$4,$5,'{}') ON CONFLICT(reel_id,ordinal,version) DO NOTHING`,[randomUUID(),tenant,reel,i+1,JSON.stringify(shot)]);
     });
@@ -97,13 +98,13 @@ export class Workflow {
     reviewRound=reviewRound??0;
     const context={runId,jobId,batchId:batch,reelId:reel,graphNode:'claims_review'};
     const started=Date.now();
-    const [product] = await this.db.query(`SELECT p.title,p.price,p.currency,p.facts FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id WHERE r.id=$1 AND r.tenant_id=$2`,[reel,tenant]);
+    const [product] = await this.db.query(`SELECT p.title,p.price,p.currency,p.facts,b.template FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id JOIN batches b ON b.id=r.batch_id AND b.tenant_id=r.tenant_id WHERE r.id=$1 AND r.tenant_id=$2`,[reel,tenant]);
     if(!product)throw new Error('Reel not found while Product Claims Reviewer was collecting tool results.');
     const modelSelections=await this.db.query(`SELECT b.model_selections FROM reels r JOIN batches b ON b.id=r.batch_id AND b.tenant_id=r.tenant_id WHERE r.id=$1 AND r.tenant_id=$2`,[reel,tenant]);
     const result=await this.agents.reviewClaims(tenant,reel,{
       getProductFacts:async()=>({title:product.title,price:product.price,currency:product.currency,facts:product.facts}),
       getShotPlans:async()=>(await this.currentShots(tenant,reel)).map(s=>({ordinal:s.ordinal,plan:s.plan})),
-    },modelSelections[0]?.model_selections?.director,context,reviewRound);
+    },modelSelections[0]?.model_selections?.director,context,reviewRound,hasCatalogTemplate(product.template));
     const [call]=await this.db.query("SELECT trace_id FROM ai_calls WHERE tenant_id=$1 AND job_id=$2 AND reel_id=$3 AND operation='claims_reviewer' ORDER BY created_at DESC LIMIT 1",[tenant,jobId,reel]);
     await this.db.query(`INSERT INTO agent_events(id,tenant_id,trace_id,run_id,job_id,batch_id,reel_id,review_round,delegator,delegate,task,status,findings,tool_calls,duration_ms)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'director','product_claims_reviewer','review_shot_plan',$9,$10,$11,$12)
@@ -114,7 +115,7 @@ export class Workflow {
   }
   private async refine(tenant:string,reel:string,batch:string,jobId:string,runId:string,review:ClaimsReview){
     const product=await this.product(tenant,reel), shots=await this.currentShots(tenant,reel);
-    const updated=await this.agents.refineShots(tenant,reel,{title:product.title,price:product.price,currency:product.currency,facts:product.facts},shots.map(s=>({ordinal:s.ordinal,plan:s.plan})),review,product.model_selections?.director,{runId,jobId,batchId:batch,reelId:reel,graphNode:'director_refine'});
+    const updated=await this.agents.refineShots(tenant,reel,{title:product.title,price:product.price,currency:product.currency,facts:product.facts,template:product.template},shots.map(s=>({ordinal:s.ordinal,plan:s.plan})),review,product.model_selections?.director,{runId,jobId,batchId:batch,reelId:reel,graphNode:'director_refine'});
     await this.db.transaction(async tx=>{for(const shot of shots)await tx.query('UPDATE shots SET plan=$1 WHERE id=$2 AND tenant_id=$3',[JSON.stringify(updated[shot.ordinal-1]),shot.id,tenant]);});
     return {};
   }
@@ -124,7 +125,9 @@ export class Workflow {
     if (shots.every(s => s.decision?.mode)) return;
     const product = await this.product(tenant,reel);
     const budgetSnapshot=await this.budget.snapshot(tenant);
-    const result = await this.agents.budget(tenant,reel,{shots:shots.map(s => ({ordinal:s.ordinal,plan:s.plan})), budgets:budgetSnapshot,video_seconds_per_call:this.config.I2V_MAX_SECONDS},product.model_selections?.budget,{runId,jobId,batchId:batch,reelId:reel,graphNode:'budget'});
+    const result = hasCatalogTemplate(product.template)
+      ? {decisions:shots.map(s=>({ordinal:s.ordinal,mode:'cheap_motion' as const,reason:'Catalog template renders with local FFmpeg and makes no model or video-provider calls.'}))}
+      : await this.agents.budget(tenant,reel,{shots:shots.map(s => ({ordinal:s.ordinal,plan:s.plan})), budgets:budgetSnapshot,video_seconds_per_call:this.config.I2V_MAX_SECONDS},product.model_selections?.budget,{runId,jobId,batchId:batch,reelId:reel,graphNode:'budget'});
     for (const shot of shots) {
       const decision = result.decisions.find(d => d.ordinal === shot.ordinal)!;
       await this.db.query('UPDATE shots SET decision=$1 WHERE id=$2 AND tenant_id=$3',[JSON.stringify({...decision,estimated_video_seconds:decision.mode==='video'?this.config.I2V_MAX_SECONDS:0,estimated_app_credits:decision.mode==='video'?this.config.I2V_CREDITS_PER_CALL:0,budget_snapshot:budgetSnapshot,recorded_at:new Date().toISOString()}),shot.id,tenant]);
@@ -138,32 +141,29 @@ export class Workflow {
   private async make(tenant:string,reel:string,batch:string,jobId:string,runId:string) {
     const p = await this.product(tenant,reel);
     const source = await this.media.source(tenant,reel,p);
-    const aspect = await this.media.photoAspect(source);
     await this.db.query("UPDATE reels SET status='making' WHERE id=$1 AND tenant_id=$2",[reel,tenant]);
-    const context = {runId,jobId,batchId:batch,reelId:reel};
     for (const shot of await this.currentShots(tenant,reel)) {
       if (shot.status === 'complete' && shot.asset_id) {
         if(shot.progress?.state==='needs_person') await reportProgress(this.db,tenant,shot.id,'complete','Reusing this completed shot while the remaining reel work resumes.','complete');
         continue;
       }
       await reportProgress(this.db,tenant,shot.id,'planning','Preparing the shot and its product reference.');
-      if (shot.version > 1 && shot.comment && !shot.decision?.fresh_generation) {
+      const templateFlow=hasCatalogTemplate(p.template);
+      if (!templateFlow && shot.version > 1 && shot.comment && !shot.decision?.fresh_generation) {
         await reportProgress(this.db,tenant,shot.id,'planning','Director is revising this shot using your comment.');
-        shot.plan = await this.agents.revise(tenant,shot.id,shot.plan,shot.comment,{title:p.title,price:p.price,currency:p.currency,facts:p.facts},p.model_selections?.director,{...context,shotId:shot.id,shotVersion:shot.version,graphNode:'director_revision'});
+        shot.plan = await this.agents.revise(tenant,shot.id,shot.plan,shot.comment,{title:p.title,price:p.price,currency:p.currency,facts:p.facts},p.model_selections?.director);
         await this.db.query('UPDATE shots SET plan=$1 WHERE id=$2 AND tenant_id=$3',[JSON.stringify(shot.plan),shot.id,tenant]);
       }
       let visual = ''; let mode = 'cheap_motion'; let critic: any = null; let warning = '';
-      const subject = {title:p.title,aspect,ordinal:shot.ordinal};
-      let photoMove: Awaited<ReturnType<Media['cheap']>> | undefined;
       const videoModel: VideoModel = p.video_model ?? 'huggingface';
       const configured = videoModel !== 'photo' && videoOptions(this.config,readiness(this.config).canGenerateVideo)
         .some(option => option.id === videoModel);
-      if (shot.decision.mode === 'video' && configured) {
+      if (!templateFlow && shot.decision.mode === 'video' && configured) {
         for (let attempt=0;attempt<2;attempt++) {
           try {
-            visual = await this.media.genuine(tenant,reel,shot,source,attempt,videoModel,subject,context);
+            visual = await this.media.genuine(tenant,reel,shot,source,attempt,videoModel);
             await reportProgress(this.db,tenant,shot.id,'critic','Checking generated frames against the original product photo.');
-            critic = await this.media.critic(tenant,reel,shot,p,source,visual,attempt,p.model_selections?.critic,context);
+            critic = await this.media.critic(tenant,reel,shot,p,source,visual,attempt,p.model_selections?.critic);
             if (critic.verdict === 'pass') { mode = 'video'; break; }
             warning = `Critic ${critic.verdict}: ${critic.explanation}`; visual = '';
           } catch (error) {
@@ -172,15 +172,15 @@ export class Workflow {
             break;
           }
         }
-      } else if (shot.decision.mode === 'video' && videoModel !== 'photo') warning = 'Image-to-video is not configured; original-photo motion was used.';
+      } else if (!templateFlow && shot.decision.mode === 'video' && videoModel !== 'photo') warning = 'Image-to-video is not configured; original-photo motion was used.';
       if (!visual) {
         fallbackShots.inc({reason:warning?'generation_or_identity_review':'budget_or_photo_mode'});
         await reportProgress(this.db,tenant,shot.id,'fallback',warning||'Creating still-photo motion.');
         visual = `${source}.${shot.id}.motion.mp4`;
-        photoMove = await this.media.cheap(source,visual,shot.plan.durationSeconds,subject);
+        await this.media.cheap(source,visual,shot.plan.durationSeconds);
       }
-      const composed = await this.media.composeShot(tenant,reel,shot,visual,context);
-      const asset = await this.media.asset(tenant,reel,shot.id,'shot',composed,{mode,critic,warning,photo_move:photoMove,source_asset:source});
+      const composed = await this.media.composeShot(tenant,reel,shot,visual);
+      const asset = await this.media.asset(tenant,reel,shot.id,'shot',composed,{mode,critic,warning,source_asset:source});
       await this.db.query("UPDATE shots SET status='complete',asset_id=$1,actual_mode=$2,critic=$3 WHERE id=$4 AND tenant_id=$5",[asset,mode,JSON.stringify({result:critic,warning}),shot.id,tenant]);
       await reportProgress(this.db,tenant,shot.id,'complete','Shot complete. Waiting for final reel assembly.','complete');
     }

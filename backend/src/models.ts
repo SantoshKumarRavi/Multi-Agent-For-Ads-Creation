@@ -49,6 +49,7 @@ export function modelLibrary(config: Config) {
 
   return {
     async list() {
+      if (config.LOCAL_DEMO_MODE === 'true') return { models: [], gatewayUnavailable: false };
       const native = config.GEMINI_API_KEY
         ? [{ id: defaultId, label: `Gemini · ${config.GEMINI_MODEL}`, vision: true, free: false }]
         : [];
@@ -56,6 +57,7 @@ export function modelLibrary(config: Config) {
       catch { return { models: native, gatewayUnavailable: true }; }
     },
     async validate(selections: ModelSelections) {
+      if (config.LOCAL_DEMO_MODE === 'true') return {};
       const gateway = Object.values(selections).some(value => value?.startsWith('openrouter:'))
         ? await gatewayModels() : [];
       const resolved: ModelSelections = {};

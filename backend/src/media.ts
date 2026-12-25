@@ -18,7 +18,6 @@ import type { Agents } from './agents.js';
 import { providerQuotas, quotaIsExhausted } from './quotas.js';
 import { falModel, falVideo, type VideoModel } from './video-models.js';
 import { productMotionPrompt } from './prompts.js';
-import { photoMotion, type MotionSubject } from './motion.js';
 
 class VideoQuotaExhausted extends ProviderError {
   constructor() { super('Hugging Face reports no available ZeroGPU capacity. Using motion from the original photo.', 409); }
@@ -119,19 +118,13 @@ export class Media {
     return file;
   }
   // Still-photo fallback animation; tracked as cheap_motion so it is never counted as genuine I2V.
-  async photoAspect(source: string) {
-    const {width, height} = await sharp(source).metadata();
-    return width && height ? width / height : 1;
-  }
-  async cheap(source: string, output: string, duration: number, subject?: MotionSubject) {
+  async cheap(source: string, output: string, duration: number) {
     const { RENDER_WIDTH:w, RENDER_HEIGHT:h } = this.c;
-    const { move, filter, frames } = photoMotion(subject ?? {title:'', aspect:await this.photoAspect(source), ordinal:1},w,h,duration);
-    await run(this.c.FFMPEG_PATH,['-y','-i',source,'-vf',filter,'-frames:v',String(frames),'-an','-c:v','libx264','-preset','veryfast',output],{ timeout: 240000, maxBuffer: 1024*1024 });
-    return move;
+    await run(this.c.FFMPEG_PATH,['-y','-loop','1','-i',source,'-vf',`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,zoompan=z='min(zoom+0.00015,1.035)':d=${duration*25}:s=${w}x${h}:fps=25,format=yuv420p`,'-t',String(duration),'-an','-c:v','libx264','-preset','veryfast',output],{ timeout: 240000, maxBuffer: 1024*1024 });
   }
   // Reserve budget, submit the original image to Gradio, record the provider call, then download its clip.
   // Unknown post-submission outcomes are handled conservatively to avoid silently duplicating generations.
-  async genuine(tenant: string, reel: string, shot: any, source: string, retry: number, videoModel: VideoModel, subject: MotionSubject, context?:CallContext) {
+  async genuine(tenant: string, reel: string, shot: any, source: string, retry: number, videoModel: VideoModel = 'huggingface',context?:CallContext) {
     const reservation = `${shot.id}:i2v:${retry}`;
     await reportProgress(this.db,tenant,shot.id,'budget','Checking available video budget and provider capacity.');
     const fal = falModel(videoModel);
@@ -146,7 +139,7 @@ export class Media {
       throw new ProviderBusy('Waiting for a video generation slot. This shot stays queued and will retry automatically.');
     }
     const output = path.join(await this.folder(tenant,reel),`${shot.id}-i2v-${retry}.mp4`);
-    const prompt = productMotionPrompt(subject, shot.plan.visual, retry, shot.decision?.fresh_generation ? shot.comment : undefined);
+    const prompt = productMotionPrompt(shot.plan.visual, shot.decision?.fresh_generation ? shot.comment : undefined);
     const promptHash=createHash('sha256').update(prompt).digest('hex');
     const slotHeartbeat=setInterval(()=>{void this.budget.keepProviderSlot(reservation).catch(()=>{});},15000);
     try {
@@ -174,9 +167,6 @@ export class Media {
         const image = handle_file(new Blob([bytes], {type:'image/jpeg'}));
         const substitute = (v: any): any => v === '$image' ? image : v === '$prompt' ? prompt : v === '$seed' ? Math.floor(Math.random()*2147483647) : Array.isArray(v) ? v.map(substitute) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k,x]) => [k,substitute(x)])) : v;
         const data = substitute(JSON.parse(this.c.HF_INPUT_TEMPLATE));
-        if (data && typeof data === 'object' && !Array.isArray(data) && typeof data.negative_prompt === 'string') {
-          data.negative_prompt = [data.negative_prompt, 'spinning product, turntable, tipping, rocking, floating product, camera roll, clipped product'].filter(Boolean).join(', ');
-        }
         await reportProgress(this.db,tenant,shot.id,'generation','Submitting the original product photo for Hugging Face generation.');
         const started=Date.now();
         const progressTimer=setInterval(()=>{void reportProgress(this.db,tenant,shot.id,'generation',`Hugging Face is generating product motion · ${Math.floor((Date.now()-started)/1000)} seconds elapsed.`).catch(()=>{});},10000);
@@ -246,57 +236,26 @@ export class Media {
     return this.agents.critic(tenant,`${shot.id}:critic:${attempt}`,{title:product.title},frames,model,{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'critic'});
   }
   // Generate narration with Piper or ElevenLabs, then get Groq Whisper word timings for captions.
-  private async piper(text: string, audio: string) {
-    await new Promise<void>((resolve,reject) => {
-      const process = spawn(this.c.PIPER_EXECUTABLE,['--model',this.c.PIPER_MODEL_PATH,'--output_file',audio],{stdio:['pipe','ignore','pipe']});
-      let stderr = '';
-      const timer = setTimeout(() => process.kill(),60000);
-      process.stderr.on('data',data => { stderr = (stderr + String(data)).slice(-4096); });
-      process.stdin.on('error',reject);
-      process.on('error',error => { clearTimeout(timer); reject(error); });
-      process.on('close',code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('Piper failed: '+stderr)); });
-      process.stdin.end(text);
-    });
-  }
-
-  private async localVoice(tenant: string, shot: any, audio: string) {
-    const {PIPER_EXECUTABLE, PIPER_MODEL_PATH, ESPEAK_NG_PATH} = this.c;
-    if (PIPER_EXECUTABLE && PIPER_MODEL_PATH) {
-      await reportProgress(this.db,tenant,shot.id,'voice','Creating the voice-over with the local Piper voice.');
-      try {
-        await this.piper(shot.plan.voiceOver,audio);
-        return;
-      } catch (error) {
-        if (!ESPEAK_NG_PATH) throw error;
-        console.warn('Piper narration failed; using eSpeak NG.');
-      }
-    }
-    await run(ESPEAK_NG_PATH,['-v','en-us','-s','155','-w',audio,'--',shot.plan.voiceOver],{timeout:30000,maxBuffer:1024*1024});
-  }
-
   async voice(tenant: string, reel: string, shot: any,context?:CallContext) {
     await reportProgress(this.db,tenant,shot.id,'voice','Creating the voice-over for this shot.');
     const dir = await this.folder(tenant,reel); const audio = path.join(dir,`${shot.id}-voice.wav`);
     const transcript = path.join(dir,`${shot.id}-words.json`);
     if (this.c.TTS_PROVIDER === 'piper') {
-      await this.localVoice(tenant,shot,audio);
+      await new Promise<void>((resolve,reject) => {
+        const process = spawn(this.c.PIPER_EXECUTABLE,['--model',this.c.PIPER_MODEL_PATH,'--output_file',audio],{stdio:['pipe','ignore','pipe']});
+        let stderr = ''; process.stderr.on('data',data => { stderr += String(data).slice(0,4096); });
+        const timer = setTimeout(() => process.kill(),60000);
+        process.on('error',error => { clearTimeout(timer); reject(error); });
+        process.on('close',code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('Piper failed: '+stderr)); });
+        process.stdin.end(shot.plan.voiceOver);
+      });
     } else {
       const encoded = await this.calls.run({tenant,key:`${shot.id}:tts`,provider:'elevenlabs',model:this.c.ELEVENLABS_MODEL_ID,operation:'text_to_speech',inputUnits:{characters:shot.plan.voiceOver.length},context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'voice'}},async()=>{
         const r = await checked(await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.c.ELEVENLABS_VOICE_ID)}`,{method:'POST',headers:{'xi-api-key':this.c.ELEVENLABS_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({text:shot.plan.voiceOver,model_id:this.c.ELEVENLABS_MODEL_ID}),signal:AbortSignal.timeout(60000)}));
         return {value:Buffer.from(await r.arrayBuffer()).toString('base64')};
-      }).catch(async (error: unknown) => {
-        // A recorded 402 is replayed as a plain Error by Calls. Preserve that rejection and use local narration.
-        const paymentRequired = error instanceof ProviderError ? error.status === 402
-          : error instanceof Error && error.message === 'Provider returned HTTP 402';
-        if (!paymentRequired || !(this.c.ESPEAK_NG_PATH || (this.c.PIPER_EXECUTABLE && this.c.PIPER_MODEL_PATH))) throw error;
-        await this.localVoice(tenant,shot,audio);
-        return null;
       });
-      if (encoded !== null) {
-        const mp3 = path.join(dir,`${shot.id}-voice.mp3`);
-        await writeFile(mp3,Buffer.from(encoded,'base64'));
-        await run(this.c.FFMPEG_PATH,['-y','-i',mp3,'-ac','1','-ar','44100',audio],{timeout:60000,maxBuffer:1024*1024});
-      }
+      const mp3 = path.join(dir,`${shot.id}-voice.mp3`); await writeFile(mp3,Buffer.from(encoded,'base64'));
+      await run(this.c.FFMPEG_PATH,['-y','-i',mp3,'-ac','1','-ar','44100',audio],{timeout:60000,maxBuffer:1024*1024});
     }
     await reportProgress(this.db,tenant,shot.id,'captions','Aligning spoken words with captions using Groq.');
     const words = await this.calls.run({tenant,key:`${shot.id}:whisper`,provider:'groq',model:this.c.GROQ_WHISPER_MODEL,operation:'transcription',inputUnits:{audio_bytes:(await readFile(audio)).length},context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'transcription'}},async()=>{
@@ -311,6 +270,35 @@ export class Media {
   // Add narration, aligned captions, and the chosen visual into one vertical shot video.
   async composeShot(tenant: string, reel: string, shot: any, visual: string,context?:CallContext) {
     const dir = await this.folder(tenant,reel); const output = path.join(dir,`${shot.id}-composed.mp4`);
+    const templateFlow=!!shot.plan?.template&&typeof shot.plan.template==='object'&&['brandName','logoUrl','brandColor','benefitLine'].some(key=>Object.hasOwn(shot.plan.template,key));
+    if (this.c.LOCAL_DEMO_MODE === 'true' || templateFlow) {
+      const template=shot.plan.template||{};
+      const clean=(x:string)=>x.replace(/[{}\\\r]/g,' ').replace(/\n/g,'\\N').slice(0,240);
+      const margin=Math.round(this.c.RENDER_HEIGHT*0.075);
+      const subtitle=path.join(dir,`${shot.id}.ass`);
+      const brandHex=/^#[0-9a-fA-F]{6}$/.test(template.brandColor||'')?template.brandColor:'#657c52';
+      const assColor=`&H00${brandHex.slice(5,7)}${brandHex.slice(3,5)}${brandHex.slice(1,3)}`;
+      await writeFile(subtitle,[`[Script Info]`,`ScriptType: v4.00+`,`PlayResX: ${this.c.RENDER_WIDTH}`,`PlayResY: ${this.c.RENDER_HEIGHT}`,
+        `[V4+ Styles]`,`Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding`,
+        `Style: Heading,${this.c.CAPTION_FONT},28,${assColor},&H000000FF,&H00FDFDF8,&H00FDFDF8,-1,0,0,0,100,100,0,0,3,10,0,2,48,48,115,1`,
+        `[Events]`,`Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`,
+        `Dialogue: 0,${stamp(0)},${stamp(shot.plan.durationSeconds)},Heading,,0,0,0,,${clean(shot.plan.onScreenText)}`].join('\n'),'utf8');
+      const {RENDER_WIDTH:w,RENDER_HEIGHT:h}=this.c;
+      let logoPath='';
+      if(typeof template.logoUrl==='string'&&template.logoUrl.trim()) {
+        const logoBytes=await download(template.logoUrl.trim(),5*1024*1024);
+        logoPath=path.join(dir,`${shot.id}-template-logo.png`);
+        await sharp(logoBytes,{limitInputPixels:10000000}).rotate().resize({width:180,height:100,fit:'inside',withoutEnlargement:true}).png().toFile(logoPath);
+      }
+      await reportProgress(this.db,tenant,shot.id,'composition','Rendering a silent local preview with the supplied product photo and catalog text.');
+      const baseFilter=`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=25,tpad=stop_mode=clone:stop_duration=${shot.plan.durationSeconds},subtitles=filename='${quote(subtitle)}'`;
+      const args=['-y','-i',visual];
+      if(logoPath) args.push('-loop','1','-i',logoPath,'-filter_complex',`[0:v]${baseFilter}[base];[1:v]format=rgba[logo];[base][logo]overlay=W-w-44:44:shortest=1,format=yuv420p[out]`,'-map','[out]');
+      else args.push('-vf',`${baseFilter},format=yuv420p`);
+      args.push('-an','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast',output);
+      await run(this.c.FFMPEG_PATH,args,{timeout:240000,maxBuffer:1024*1024});
+      return output;
+    }
     const { audio, words } = await this.voice(tenant,reel,shot,context);
     const probe=await run(this.c.FFPROBE_PATH,['-v','error','-show_entries','format=duration','-of','json',audio],{timeout:30000});
     const speechDuration=Number(JSON.parse(probe.stdout).format.duration);

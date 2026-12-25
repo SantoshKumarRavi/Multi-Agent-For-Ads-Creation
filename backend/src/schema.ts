@@ -14,12 +14,18 @@ CREATE TABLE IF NOT EXISTS catalogs (
  source text NOT NULL, fingerprint text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
  UNIQUE(tenant_id, fingerprint)
 );
+CREATE TABLE IF NOT EXISTS template_settings (
+ tenant_id text PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+ template jsonb NOT NULL,
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS products (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), catalog_id text NOT NULL REFERENCES catalogs(id),
  source_id text NOT NULL, title text NOT NULL, price numeric(12,2) NOT NULL CHECK(price >= 0),
  currency text NOT NULL, image_url text NOT NULL, facts jsonb NOT NULL,
  UNIQUE(catalog_id, source_id)
 );
+ALTER TABLE products ADD COLUMN IF NOT EXISTS available boolean NOT NULL DEFAULT true;
 CREATE TABLE IF NOT EXISTS batches (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), catalog_id text NOT NULL REFERENCES catalogs(id),
  idempotency_key text NOT NULL, status text NOT NULL DEFAULT 'queued', error text,
@@ -29,6 +35,7 @@ ALTER TABLE batches DROP CONSTRAINT IF EXISTS batches_tenant_id_catalog_id_key;
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS model_selections jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS product_ids jsonb;
 ALTER TABLE batches ADD COLUMN IF NOT EXISTS video_model text;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS template jsonb NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS reels (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), batch_id text NOT NULL REFERENCES batches(id),
  product_id text NOT NULL REFERENCES products(id), rank integer NOT NULL, selection jsonb NOT NULL,
@@ -69,7 +76,6 @@ CREATE TABLE IF NOT EXISTS reservations (
 );
 ALTER TABLE reservations ADD COLUMN IF NOT EXISTS provider_slot_until timestamptz;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS available_at timestamptz NOT NULL DEFAULT now();
-ALTER TABLE jobs ADD COLUMN IF NOT EXISTS manual_retries integer NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS budget_events (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), reservation_id text NOT NULL,
  outcome text NOT NULL, reason text NOT NULL, details jsonb NOT NULL DEFAULT '{}',
@@ -109,6 +115,11 @@ CREATE TABLE IF NOT EXISTS assets (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), reel_id text REFERENCES reels(id),
  shot_id text REFERENCES shots(id), kind text NOT NULL, path text NOT NULL, checksum text NOT NULL,
  metadata jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS public_media_tokens (
+ asset_id text PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+ token_hash text NOT NULL UNIQUE,
+ created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS review_events (
  id text PRIMARY KEY, tenant_id text NOT NULL REFERENCES tenants(id), reel_id text NOT NULL REFERENCES reels(id),

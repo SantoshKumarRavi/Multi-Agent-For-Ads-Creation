@@ -5,13 +5,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:net';
 
 // Integration test launches the real Nest server against its isolated test database and exercises cookie-scoped routes.
 test('HTTP sessions isolate catalogs and repeated batch requests create one job',async()=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'grapes-api-'));
   const port=21000+Math.floor(Math.random()*20000);
-  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false',GEMINI_API_KEY:'fixture',GROQ_API_KEY:'fixture',TTS_PROVIDER:'elevenlabs',ELEVENLABS_API_KEY:'fixture',ELEVENLABS_VOICE_ID:'fixture',SUPABASE_URL:'',SUPABASE_SECRET_KEY:''},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',LIVE_PROVIDER_CALLS_ENABLED:'true',PUBLIC_REGISTRATION_ENABLED:'true',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false',GEMINI_API_KEY:'fixture',GROQ_API_KEY:'fixture',TTS_PROVIDER:'elevenlabs',ELEVENLABS_API_KEY:'fixture',ELEVENLABS_VOICE_ID:'fixture',SUPABASE_URL:'',SUPABASE_SECRET_KEY:''},stdio:['ignore','pipe','pipe']});
   let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   const root=`http://127.0.0.1:${port}/api`;
   try {
@@ -75,6 +74,14 @@ test('HTTP sessions isolate catalogs and repeated batch requests create one job'
     assert.equal(single.status,200);
     assert.deepEqual((await single.json() as {product_ids:string[]}).product_ids,[products[0].id]);
     assert.equal((await request('/batches',a,{catalogId:small.id,productIds:[products[0].id],idempotencyKey:randomUUID()})).status,400);
+    const wideCsv='id,title,price,image_url,currency\n'+Array.from({length:10},(_,i)=>`wide-${i},Wide product ${i},10,https://example.com/wide-${i}.jpg,USD`).join('\n');
+    const wideCatalog=await (await request('/catalog/csv',a,{csv:wideCsv,name:'Ten product catalog'})).json() as {id:string};
+    const wideProducts=await (await request('/catalog/'+wideCatalog.id+'/products',a)).json() as {id:string}[];
+    assert.equal(wideProducts.length,10);
+    const wideBatch=await request('/batches',a,{catalogId:wideCatalog.id,productIds:wideProducts.slice(0,3).map(product=>product.id),template:{brandName:'Demo',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'},idempotencyKey:randomUUID()});
+    assert.equal(wideBatch.status,200);
+    assert.equal((await wideBatch.json() as {product_ids:string[]}).product_ids.length,3);
+    assert.equal((await request('/batches',a,{catalogId:wideCatalog.id,productIds:wideProducts.slice(0,4).map(product=>product.id),template:{brandName:'Demo',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'},idempotencyKey:randomUUID()})).status,400);
     const graph = await (await request('/workflow',a)).json() as { reel:{ nodes:string[] } };
     assert.ok(graph.reel.nodes.includes('make_and_critic'));
   } finally {
@@ -86,7 +93,7 @@ test('HTTP sessions isolate catalogs and repeated batch requests create one job'
 test('a paused cloud configuration rejects batch creation before queuing work',async()=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'grapes-paused-api-'));
   const port=21000+Math.floor(Math.random()*10000);
-  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'false',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false'},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath,['--import','tsx','src/main.ts'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'false',PUBLIC_REGISTRATION_ENABLED:'true',MEDIA_DIR:path.join(dir,'media'),PORT:String(port),WORKER_ENABLED:'false'},stdio:['ignore','pipe','pipe']});
   let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
   const root=`http://127.0.0.1:${port}/api`;
   try {
@@ -100,89 +107,16 @@ test('a paused cloud configuration rejects batch creation before queuing work',a
     const catalog=await imported.json() as any;assert.equal(imported.status,200);
     const response=await fetch(root+'/batches',{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify({catalogId:catalog.id,idempotencyKey:randomUUID()})});
     assert.equal(response.status,409);
-    const dashboard=await(await fetch(root+'/dashboard',{headers:{cookie}})).json() as any;assert.equal(dashboard.batches.length,0);assert.equal(dashboard.jobs.length,0);
+    const sample=await fetch(root+'/catalog/mock',{method:'POST',headers:{cookie,'content-type':'application/json'},body:'{}'});
+    assert.equal(sample.status,200);const sampleCatalog=await sample.json() as any;
+    const sampleProducts=await(await fetch(root+`/catalog/${sampleCatalog.id}/products`,{headers:{cookie}})).json() as any[];
+    assert.equal(sampleProducts.length,3);assert.ok(sampleProducts.every(product=>product.image_url.includes('/demo-products/')));
+    const template={brandName:'Demo',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'};
+    const templateBatch=await fetch(root+'/batches',{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify({catalogId:sampleCatalog.id,productIds:sampleProducts.map(product=>product.id),template,idempotencyKey:randomUUID()})});
+    assert.equal(templateBatch.status,200,'deterministic catalog template batches are available while cloud providers are paused');
+    const dashboard=await(await fetch(root+'/dashboard',{headers:{cookie}})).json() as any;assert.equal(dashboard.batches.length,1);assert.equal(dashboard.jobs.length,1);
   } finally {
     child.kill();await new Promise<void>(resolve=>{if(child.exitCode!==null)resolve();else child.once('exit',()=>resolve());});
     await rm(dir,{recursive:true,force:true});
-  }
-});
-
-test('Shopify and WooCommerce imports persist private catalogs and queue a selected product', async () => {
-  const listener = createServer();
-  const port = await new Promise<number>((resolve, reject) => {
-    listener.once('error', reject);
-    listener.listen(0, '127.0.0.1', () => {
-      const address = listener.address();
-      listener.close(error => {
-        if (error) reject(error);
-        else if (!address || typeof address === 'string') reject(new Error('Unable to allocate a TCP port'));
-        else resolve(address.port);
-      });
-    });
-  });
-  const child = spawn(process.execPath, ['--import','tsx','--import','./test/fixture-store-fetch.mjs','src/main.ts'], {
-    cwd: process.cwd(), stdio: ['ignore','pipe','pipe'],
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', NODE_ENV: 'test', DATABASE_URL: '',
-      OTEL_EXPORTER_OTLP_ENDPOINT: '', WORKER_ENABLED: 'false', PUBLIC_REGISTRATION_ENABLED: 'true',
-      FREE_TIER_CONFIRMED: 'true', GEMINI_API_KEY: 'fixture', GROQ_API_KEY: 'fixture',
-      TTS_PROVIDER: 'elevenlabs', ELEVENLABS_API_KEY: 'fixture', ELEVENLABS_VOICE_ID: 'fixture',
-      SUPABASE_URL: '', SUPABASE_SECRET_KEY: '', WOOCOMMERCE_ALLOWED_STORES: 'https://fixture-woo.example.com/store/' },
-  });
-  let output = '';
-  child.stdout.on('data', chunk => output += chunk);
-  child.stderr.on('data', chunk => output += chunk);
-  const root = `http://127.0.0.1:${port}/api`;
-  const request = (route: string, cookie = '', body?: unknown) => fetch(root + route, {
-    method: body === undefined ? 'GET' : 'POST', headers: { cookie, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  try {
-    let ready = false;
-    for (let attempt = 0; attempt < 100 && !ready; attempt++) {
-      try { ready = (await request('/health')).ok; } catch {}
-      if (!ready) await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    assert.ok(ready, output);
-    const register = async (username: string) => {
-      const response = await request('/register', '', { username, password: 'password-test-123' });
-      assert.equal(response.status, 200);
-      return response.headers.get('set-cookie')!.split(';')[0];
-    };
-    const owner = await register('store_catalog_owner');
-    const other = await register('store_catalog_other');
-    const shopify = { platform: 'shopify', name: 'Shopify import', store: 'fixture.myshopify.com', token: 'fixture-admin-token' };
-    const woo = { platform: 'woocommerce', name: 'Woo import', store: 'https://fixture-woo.example.com/store' };
-    assert.equal((await request('/catalog/store', '', shopify)).status, 401);
-    assert.equal((await request('/catalog/store', owner, { ...shopify, store: 'example.com' })).status, 400);
-    assert.equal((await request('/catalog/store', owner, { ...shopify, token: 'wrong-fixture-token' })).status, 422);
-    assert.equal((await request('/catalog/store', owner, { ...woo, store: 'https://other.example.com' })).status, 403);
-    for (const [input, count, currency, amount] of [[shopify, 2, 'CAD', 13.45], [woo, 26, 'GBP', 34.56]] as const) {
-      const response = await request('/catalog/store', owner, input);
-      assert.equal(response.status, 200);
-      const catalog = await response.json() as { id: string; source: string };
-      assert.ok(catalog.source.startsWith(input.platform + ':'));
-      assert.ok(!JSON.stringify(catalog).includes('fixture-admin-token'));
-      const productsPath = `/catalog/${catalog.id}/products`;
-      const products = await (await request(productsPath, owner)).json() as { id:string; currency:string; price:string }[];
-      assert.equal(products.length, count);
-      assert.ok(products.every(product => product.currency === currency && Number(product.price) === amount));
-      assert.deepEqual(await (await request(productsPath, other)).json(), []);
-      const repeated = await (await request('/catalog/store', owner, input)).json() as { id:string };
-      assert.equal(repeated.id, catalog.id);
-      const batch = await request('/batches', owner, {
-        catalogId: catalog.id, productIds: [products[0].id], videoModel: 'photo', idempotencyKey: randomUUID(),
-      });
-      assert.equal(batch.status, 200);
-      assert.deepEqual((await batch.json() as { product_ids:string[] }).product_ids, [products[0].id]);
-    }
-    const dashboard = await (await request('/dashboard', owner)).json() as { jobs: { status: string }[] };
-    assert.equal(dashboard.jobs.length, 2);
-    assert.ok(dashboard.jobs.every(job => job.status === 'queued'));
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
-      child.kill();
-      await exited;
-    }
   }
 });

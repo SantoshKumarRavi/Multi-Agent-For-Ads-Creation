@@ -11,3 +11,4 @@ backend/certs/*.crt
 backend/certs/*.pem
 evidence/
 *.tsbuildinfo
+backend/tmp/

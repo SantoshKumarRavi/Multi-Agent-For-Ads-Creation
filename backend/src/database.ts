@@ -13,9 +13,9 @@ export class Database implements Sql {
   private pool?: pg.Pool;
   private tail: Promise<unknown> = Promise.resolve();
   getNativePool() { return this.pool; }
-  // Startup connects to PostgreSQL; the embedded PGlite path is reserved for isolated automated tests.
+  // Hosted mode connects to PostgreSQL; local mode uses persistent PGlite and tests use in-memory PGlite.
   async open(config: Config) {
-    if (config.DATABASE_URL) {
+    if (config.DATABASE_URL && config.LOCAL_DEMO_MODE !== 'true') {
       // Strip URI SSL overrides so TLS certificate verification stays enabled.
       const url = new URL(config.DATABASE_URL);
       for (const key of ['sslmode','sslcert','sslkey','sslrootcert','uselibpqcompat']) url.searchParams.delete(key);
@@ -48,9 +48,9 @@ export class Database implements Sql {
       } catch (error) { await client.query('ROLLBACK'); throw error; }
       finally { client.release(); }
     } else {
-      if (config.NODE_ENV !== 'test') throw new Error('DATABASE_URL is required. Local database fallback is disabled.');
+      if (config.NODE_ENV !== 'test' && config.LOCAL_DEMO_MODE !== 'true') throw new Error('DATABASE_URL is required unless LOCAL_DEMO_MODE=true.');
       const { PGlite } = await import('@electric-sql/pglite');
-      this.embedded = new PGlite();
+      this.embedded = new PGlite(config.LOCAL_DEMO_MODE === 'true' ? config.LOCAL_DB_DIR : undefined);
       await this.embedded.exec(schema);
     }
     await this.query('INSERT INTO budgets(id,seconds_limit,credits_limit) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',

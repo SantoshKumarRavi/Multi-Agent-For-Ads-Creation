@@ -4,8 +4,8 @@ services:
     runtime: docker
     plan: free
     region: oregon
-    branch: codex/catalog-to-reels-feature-upgrades
-    autoDeployTrigger: off
+    branch: main
+    autoDeployTrigger: commit
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     envVars:
@@ -16,6 +16,10 @@ services:
       - key: WORKER_CONCURRENCY
         value: '1'
       - key: PUBLIC_REGISTRATION_ENABLED
+        value: 'true'
+      - key: LIVE_PROVIDER_CALLS_ENABLED
+        value: 'false'
+      - key: FREE_TIER_CONFIRMED
         value: 'false'
       - key: DATABASE_URL
         sync: false

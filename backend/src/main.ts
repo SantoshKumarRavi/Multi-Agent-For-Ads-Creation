@@ -3,15 +3,14 @@ import { All, Controller, HttpException, Module, Req, Res } from '@nestjs/common
 import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import express, { type Request, type Response } from 'express';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { loadConfig, readiness } from './config.js';
 import { Database } from './database.js';
-import { Auth } from './auth.js';
+import { Auth, digest } from './auth.js';
 import { Catalog } from './catalog.js';
-import { readShopifyCatalog, readWooCatalog } from './store-catalog.js';
 import { Budget } from './budget.js';
 import { Calls } from './calls.js';
 import { Agents } from './agents.js';
@@ -61,14 +60,26 @@ class Api {
         return res.type('text/plain; version=0.0.4; charset=utf-8').send(await metricsText());
       }
       if (method === 'POST' && (route === '/register' || route === '/login')) {
-        if (route === '/register' && config.PUBLIC_REGISTRATION_ENABLED === 'false') {
-          throw new HttpException('Registration is closed. Sign in with a provisioned account.',403);
+        if (route === '/register' && config.LOCAL_DEMO_MODE !== 'true' && config.PUBLIC_REGISTRATION_ENABLED !== 'true') {
+          throw new HttpException('Hosted sign-up is currently closed.', 403);
         }
         const session = route === '/register'
           ? await (async () => { const p = registration.parse(body); return auth.register(p.username,p.password,p.brand || p.username); })()
           : await (async () => { const p = credentials.parse(body); return auth.login(p.username,p.password,req.ip || 'unknown'); })();
         res.cookie('grapes_session',session.token,{httpOnly:true,sameSite:'strict',secure:config.NODE_ENV==='production',maxAge:86400000,path:'/'});
         return send({ok:true});
+      }
+      // Feed links are bearer URLs for approved catalog videos; Meta does not need a workspace cookie.
+      if (method === 'GET' && /^\/public\/media\/[a-f0-9]{64}$/.test(route)) {
+        const token=route.split('/').at(-1)!;
+        const [asset]=await db.query(`SELECT a.path FROM public_media_tokens t JOIN assets a ON a.id=t.asset_id
+          JOIN reels r ON r.asset_id=a.id AND r.tenant_id=a.tenant_id
+          JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id
+          WHERE t.token_hash=$1 AND r.review_status='approved' AND r.status='complete' AND p.available=true`,[digest(token)]);
+        if(!asset) throw new HttpException('Approved video link not found',404);
+        res.setHeader('Cache-Control','public, max-age=300');
+        res.type('video/mp4');
+        return res.sendFile(await media.materialize(asset.path));
       }
       const user = await auth.resolve(req.cookies?.grapes_session);
       if (method !== 'GET') {
@@ -80,14 +91,15 @@ class Api {
       if (method === 'GET' && route === '/workflow') return send(graph.topology());
       if (method === 'GET' && route === '/models') return send({
         ...await models.list(),
+        localMode:config.LOCAL_DEMO_MODE==='true',
         videoOptions: videoOptions(config,readiness(config).canGenerateVideo),
         media: {
-          video: config.HF_SPACE_ID || 'Source photo motion',
-          narration: config.TTS_PROVIDER === 'piper' ? 'Piper' : config.ELEVENLABS_MODEL_ID,
-          captions: config.GROQ_WHISPER_MODEL,
+          video: config.LOCAL_DEMO_MODE==='true'?'Source photo motion':config.HF_SPACE_ID || 'Source photo motion',
+          narration: config.LOCAL_DEMO_MODE==='true'?'Silent export':config.TTS_PROVIDER === 'piper' ? 'Piper' : config.ELEVENLABS_MODEL_ID,
+          captions: config.LOCAL_DEMO_MODE==='true'?'Catalog text overlays':config.GROQ_WHISPER_MODEL,
         },
       });
-      if (method === 'GET' && route === '/me') return send({...user,canManageBudget});
+      if (method === 'GET' && route === '/me') return send({...user,canManageBudget,localMode:config.LOCAL_DEMO_MODE==='true'});
       if (method === 'POST' && route === '/budget/limits') {
         if (!canManageBudget) throw new HttpException('Budget limits are managed by the operator',403);
         const p=z.object({scope:z.enum(['shared','brand']),seconds:z.number().finite().min(0).max(1000000),credits:z.number().int().min(0).max(1000000)}).parse(body);
@@ -99,7 +111,7 @@ class Api {
       if (method === 'GET' && route === '/dashboard') {
         const catalogs = await db.query(`SELECT c.*,count(p.id)::int AS product_count FROM catalogs c LEFT JOIN products p ON p.catalog_id=c.id AND p.tenant_id=c.tenant_id WHERE c.tenant_id=$1 GROUP BY c.id ORDER BY c.created_at DESC`,[user.tenant_id]);
         const batches = await db.query('SELECT * FROM batches WHERE tenant_id=$1 ORDER BY created_at DESC',[user.tenant_id]);
-        const reels = await db.query(`SELECT r.*,p.title,p.price,p.currency,p.image_url FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id WHERE r.tenant_id=$1 ORDER BY r.batch_id,r.rank`,[user.tenant_id]);
+        const reels = await db.query(`SELECT r.*,p.title,p.price,p.currency,p.image_url,p.available,p.facts FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id WHERE r.tenant_id=$1 ORDER BY r.batch_id,r.rank`,[user.tenant_id]);
         const shots = await db.query(`SELECT DISTINCT ON (reel_id,ordinal) id,reel_id,ordinal,version,plan,decision,status,asset_id,actual_mode,critic,comment,progress FROM shots WHERE tenant_id=$1 ORDER BY reel_id,ordinal,version DESC`,[user.tenant_id]);
         const jobs = await db.query(`SELECT j.id,j.batch_id,j.reel_id,j.kind,
           CASE WHEN j.status='needs_person' AND EXISTS(SELECT 1 FROM reels r WHERE r.id=j.reel_id AND r.tenant_id=j.tenant_id AND r.status='complete') THEN 'superseded' ELSE j.status END AS status,
@@ -116,19 +128,12 @@ class Api {
       }
       // Import/catalog routes call Catalog and always scope database reads to the authenticated tenant.
       if (method === 'POST' && route === '/catalog/mock') return send(await catalog.mock(user.tenant_id,'default'));
-      if (method === 'POST' && route === '/catalog/store') {
-        const common = { name: z.string().trim().min(1).max(100), store: z.string().trim().min(1).max(200) };
-        const input = z.discriminatedUnion('platform', [
-          z.object({ ...common, platform: z.literal('shopify'), token: z.string().trim().min(1).max(512) }).strict(),
-          z.object({ ...common, platform: z.literal('woocommerce') }).strict(),
-        ]).parse(body);
-        const result = input.platform === 'shopify'
-          ? await readShopifyCatalog(input.store, input.token)
-          : await readWooCatalog(input.store, config.WOOCOMMERCE_ALLOWED_STORES);
-        if (!result.rows.length) throw new HttpException('No products with a price and an HTTPS image were found.',422);
-        return send(await catalog.save(user.tenant_id, input.name, result.source, result.rows));
-      }
       if (method === 'POST' && route === '/catalog/csv') { const p=z.object({csv:z.string().max(2000000),name:z.string().min(1).max(100)}).parse(body); return send(await catalog.csv(user.tenant_id,p.csv,p.name)); }
+      if (method === 'POST' && /^\/catalog\/[a-f0-9-]+\/sync$/.test(route)) {
+        const catalogId=idSchema.parse(route.split('/')[2]);
+        const p=z.object({csv:z.string().max(2000000)}).parse(body);
+        return send(await catalog.syncCsv(user.tenant_id,catalogId,p.csv));
+      }
       if (method === 'POST' && route === '/catalog/product') {
         const p = z.object({ catalogId:idSchema.optional(), name:z.string().trim().min(1).max(100),
           title:z.string().trim().min(1).max(200), price:z.number().finite().min(0).max(999999999),
@@ -139,16 +144,53 @@ class Api {
         return send(await catalog.addProduct(user.tenant_id,name,product,catalogId));
       }
       if (method === 'GET' && /^\/catalog\/[^/]+\/products$/.test(route)) {
-        const id=idSchema.parse(route.split('/')[2]); return send(await db.query('SELECT id,title,price,currency,image_url,facts FROM products WHERE tenant_id=$1 AND catalog_id=$2',[user.tenant_id,id]));
+        const id=idSchema.parse(route.split('/')[2]); return send(await db.query('SELECT id,source_id,title,price,currency,image_url,facts,available FROM products WHERE tenant_id=$1 AND catalog_id=$2 ORDER BY title',[user.tenant_id,id]));
+      }
+      if (method === 'PATCH' && /^\/products\/[a-f0-9-]+$/.test(route)) {
+        const productId=idSchema.parse(route.split('/')[2]);
+        const p=z.object({title:z.string().trim().min(1).max(200).optional(),price:z.number().finite().min(0).max(999999999).optional(),currency:z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).optional()}).refine(value=>Object.keys(value).length>0).parse(body);
+        const [updated]=await db.query(`UPDATE products SET title=COALESCE($1,title),price=COALESCE($2,price),currency=COALESCE($3,currency),
+          facts=facts || jsonb_strip_nulls(jsonb_build_object('title',$1,'price',$2,'currency',$3))
+          WHERE id=$4 AND tenant_id=$5 AND available=true RETURNING id`,[p.title??null,p.price??null,p.currency??null,productId,user.tenant_id]);
+        if(!updated)throw new HttpException('Available product not found',404);
+        await db.query("UPDATE reels SET review_status='pending' WHERE product_id=$1 AND tenant_id=$2 AND status='complete'",[productId,user.tenant_id]);
+        return send({ok:true,productId});
+      }
+      if (method === 'GET' && route === '/template') {
+        const [saved]=await db.query('SELECT template FROM template_settings WHERE tenant_id=$1',[user.tenant_id]);
+        return send({template:saved?.template??{brandName:user.brand,logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'}});
+      }
+      if (method === 'PUT' && route === '/template') {
+        const template=z.object({brandName:z.string().trim().max(80),logoUrl:z.string().max(2048).refine(value=>!value||value.startsWith('https://'),'Logo must use HTTPS'),brandColor:z.string().regex(/^#[0-9a-fA-F]{6}$/),benefitLine:z.string().trim().max(100)}).strict().parse(body);
+        await db.query(`INSERT INTO template_settings(tenant_id,template) VALUES($1,$2)
+          ON CONFLICT(tenant_id) DO UPDATE SET template=EXCLUDED.template,updated_at=now()`,[user.tenant_id,JSON.stringify(template)]);
+        return send({template});
+      }
+      if (method === 'GET' && route === '/feed.csv') {
+        const rows=await db.query(`SELECT DISTINCT ON (p.id) p.source_id AS id,p.title,p.price,p.currency,p.available,p.image_url,r.asset_id
+          FROM products p JOIN reels r ON r.product_id=p.id AND r.tenant_id=p.tenant_id
+          JOIN batches b ON b.id=r.batch_id AND b.tenant_id=r.tenant_id
+          WHERE p.tenant_id=$1 AND p.available=true AND r.status='complete' AND r.review_status='approved' AND r.asset_id IS NOT NULL
+          ORDER BY p.id,b.created_at DESC`,[user.tenant_id]);
+        if(!rows.length) throw new HttpException('Approve at least one finished SKU video before exporting the feed.',409);
+        const csvCell=(value:unknown)=>`"${String(value??'').replaceAll('"','""')}"`;
+        const base=config.NODE_ENV==='production'?new URL(config.FRONTEND_URL).origin:`${req.protocol}://${req.get('host')}`;
+        const records=['id,title,price,availability,image_link,video[0].url'];
+        for(const row of rows){
+          const token=randomBytes(32).toString('hex');
+          await db.query(`INSERT INTO public_media_tokens(asset_id,token_hash) VALUES($1,$2)
+            ON CONFLICT(asset_id) DO UPDATE SET token_hash=EXCLUDED.token_hash,created_at=now()`,[row.asset_id,digest(token)]);
+          records.push([row.id,row.title,`${Number(row.price).toFixed(2)} ${row.currency}`,'in stock',row.image_url,`${base}/api/public/media/${token}`].map(csvCell).join(','));
+        }
+        res.setHeader('Cache-Control','private, no-store');
+        res.setHeader('Content-Disposition','attachment; filename="catalog-video-supplementary-feed.csv"');
+        return res.type('text/csv; charset=utf-8').send(`\uFEFF${records.join('\r\n')}\r\n`);
       }
       // Reel detail combines decisions, provider calls, quota events, jobs, shot versions, and stage history for review.
       if (method === 'GET' && /^\/reels\/[^/]+\/details$/.test(route)) {
         const reelId=idSchema.parse(route.split('/')[2]);
-        const [reel]=await db.query(`SELECT r.id,r.batch_id,r.product_id,r.selection,r.status,r.review_status,p.title,p.price,p.currency,
-            b.product_ids IS NOT NULL AS manual_selection
-          FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id
-          JOIN batches b ON b.id=r.batch_id AND b.tenant_id=r.tenant_id
-          WHERE r.id=$1 AND r.tenant_id=$2`,[reelId,user.tenant_id]);
+        const [reel]=await db.query(`SELECT r.id,r.batch_id,r.product_id,r.selection,r.status,r.review_status,p.title,p.price,p.currency
+          FROM reels r JOIN products p ON p.id=r.product_id AND p.tenant_id=r.tenant_id WHERE r.id=$1 AND r.tenant_id=$2`,[reelId,user.tenant_id]);
         if(!reel) throw new HttpException('Reel not found',404);
         const versions=await db.query('SELECT id,ordinal,version,plan,decision,status,asset_id,actual_mode,critic,comment,progress FROM shots WHERE tenant_id=$1 AND reel_id=$2 ORDER BY ordinal,version',[user.tenant_id,reelId]);
         const reservations=await db.query(`SELECT res.id,res.seconds,res.credits,res.status FROM reservations res
@@ -156,15 +198,13 @@ class Api {
         const events=await db.query(`SELECT e.reservation_id,e.outcome,e.reason,e.details,e.created_at FROM budget_events e
           WHERE e.tenant_id=$1 AND EXISTS(SELECT 1 FROM shots s WHERE s.tenant_id=e.tenant_id AND s.reel_id=$2 AND e.reservation_id LIKE s.id || ':i2v:%') ORDER BY e.created_at`,[user.tenant_id,reelId]);
         const calls=await db.query(`SELECT c.call_key,c.provider,c.model,c.operation,c.status,c.attempt,c.input_units,c.output_units,c.duration_ms,c.cost_usd,c.cost_source,c.error,c.created_at,c.trace_id,c.run_id,c.job_id,c.batch_id,c.reel_id,c.shot_id,c.shot_version,c.graph_node,c.agent_name,c.prompt_version,c.prompt_hash FROM ai_calls c
-          WHERE c.tenant_id=$1 AND (c.reel_id=$2 OR c.call_key LIKE $1 || ':' || $2 || ':%' OR c.call_key LIKE $1 || ':' || $3 || ':planner:%'
+          WHERE c.tenant_id=$1 AND (c.call_key LIKE $1 || ':' || $2 || ':%' OR c.call_key LIKE $1 || ':' || $3 || ':planner:%'
           OR EXISTS(SELECT 1 FROM shots s WHERE s.tenant_id=c.tenant_id AND s.reel_id=$2 AND c.call_key LIKE $1 || ':' || s.id || ':%')) ORDER BY c.created_at`,[user.tenant_id,reelId,reel.batch_id]);
         const [source]=await db.query("SELECT id FROM assets WHERE tenant_id=$1 AND reel_id=$2 AND kind='source' ORDER BY created_at DESC LIMIT 1",[user.tenant_id,reelId]);
-        const jobs=await db.query('SELECT id,kind,status,attempts,error,created_at FROM jobs WHERE tenant_id=$1 AND reel_id=$2 ORDER BY created_at',[user.tenant_id,reelId]);
-        const claimsReviews=await db.query(`SELECT status,tool_calls,review_round,job_id,created_at
-          FROM agent_events WHERE tenant_id=$1 AND reel_id=$2 AND task='review_shot_plan' ORDER BY created_at`,[user.tenant_id,reelId]);
+        const jobs=await db.query('SELECT kind,status,attempts,error,created_at FROM jobs WHERE tenant_id=$1 AND reel_id=$2 ORDER BY created_at',[user.tenant_id,reelId]);
         const shotEvents=await db.query(`SELECT e.shot_id,e.stage,e.state,e.message,e.created_at FROM shot_events e JOIN shots s ON s.id=e.shot_id AND s.tenant_id=e.tenant_id WHERE e.tenant_id=$1 AND s.reel_id=$2 ORDER BY e.id DESC LIMIT 60`,[user.tenant_id,reelId]);
         for (const call of calls) if(call.error) call.error=String(call.error).replace(/[A-Za-z0-9+/=]{160,}/g,'[binary data omitted]').slice(0,500);
-        return send({reel,shots:versions,reservations,events,calls,sourceAssetId:source?.id??null,jobs,shotEvents,claimsReviews});
+        return send({reel,shots:versions,reservations,events,calls,sourceAssetId:source?.id??null,jobs,shotEvents});
       }
       if (method === 'GET' && /^\/shots\/[^/]+\/generated$/.test(route)) {
         const shotId=idSchema.parse(route.split('/')[2]);
@@ -180,20 +220,22 @@ class Api {
       }
       // Batch creation is intentionally fast: persist an idempotent batch and queue job; worker performs slow work later.
       if (method === 'POST' && route === '/batches') {
-        if (!readiness(config).canRender) throw new HttpException('Cloud calls are paused or provider settings are missing. Check /api/health before starting a batch.',409);
         const p=z.object({catalogId:z.string().uuid(),idempotencyKey:z.string().uuid(),models:modelSelections.optional(),
           videoModel:videoModelSchema.optional(),
-          productIds:z.array(idSchema).min(1).max(5).refine(ids => new Set(ids).size === ids.length).optional(),
+          template:z.object({brandName:z.string().trim().max(80).default(''),logoUrl:z.string().max(2048).refine(value=>!value||value.startsWith('https://'),'Logo must use HTTPS').default(''),brandColor:z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#657c52'),benefitLine:z.string().trim().max(100).default('Shop the collection')}).optional(),
+          productIds:z.array(idSchema).min(1).max(3).refine(ids => new Set(ids).size === ids.length).optional(),
         }).parse(body);
+        const templateFlow=Boolean(p.template);
+        if (!templateFlow && !readiness(config).canRender) throw new HttpException('Provider settings are missing. Check /api/health before starting a batch.',409);
         const [prior] = await db.query('SELECT * FROM batches WHERE tenant_id=$1 AND idempotency_key=$2',[user.tenant_id,p.idempotencyKey]);
         if (prior) {
           if (prior.catalog_id !== p.catalogId) throw new HttpException('Idempotency key already belongs to another catalog',409);
           return send(prior);
         }
-        if (p.videoModel && !videoOptions(config,readiness(config).canGenerateVideo).some(option => option.id === p.videoModel)) {
+        if (!templateFlow && p.videoModel && !videoOptions(config,readiness(config).canGenerateVideo).some(option => option.id === p.videoModel)) {
           throw new HttpException('The selected video model is unavailable',400);
         }
-        const selected = await models.validate(p.models ?? {});
+        const selected = templateFlow ? {} : await models.validate(p.models ?? {});
         const result = await db.transaction(async tx => {
           const [cat]=await tx.query(`SELECT c.id, (SELECT count(*)::int FROM products p
             WHERE p.catalog_id=c.id AND p.tenant_id=c.tenant_id) AS product_count
@@ -201,12 +243,12 @@ class Api {
           if(!cat) throw new HttpException('Catalog not found',404);
           if (p.productIds) {
             const [match] = await tx.query(`SELECT count(*)::int AS total FROM products
-              WHERE tenant_id=$1 AND catalog_id=$2 AND id=ANY($3::text[])`,[user.tenant_id,p.catalogId,p.productIds]);
+              WHERE tenant_id=$1 AND catalog_id=$2 AND available=true AND id=ANY($3::text[])`,[user.tenant_id,p.catalogId,p.productIds]);
             if (match.total !== p.productIds.length) throw new HttpException('Choose products from the selected catalog',400);
-          } else if (cat.product_count < 5) throw new HttpException('Choose products manually or add at least five products for automatic selection',400);
+          } else if (cat.product_count < 5) throw new HttpException('Select at least one available SKU before rendering',400);
           const id=randomUUID();
-          const [created]=await tx.query(`INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key,model_selections,product_ids,video_model)
-            VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (tenant_id,idempotency_key) DO NOTHING RETURNING *`,[id,user.tenant_id,p.catalogId,p.idempotencyKey,JSON.stringify(selected),p.productIds ? JSON.stringify(p.productIds) : null,p.videoModel ?? null]);
+          const [created]=await tx.query(`INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key,model_selections,product_ids,video_model,template)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (tenant_id,idempotency_key) DO NOTHING RETURNING *`,[id,user.tenant_id,p.catalogId,p.idempotencyKey,JSON.stringify(selected),p.productIds ? JSON.stringify(p.productIds) : null,p.videoModel ?? null,JSON.stringify(p.template ?? {})]);
           if (!created) {
             const [existing] = await tx.query('SELECT * FROM batches WHERE tenant_id=$1 AND idempotency_key=$2',[user.tenant_id,p.idempotencyKey]);
             if (existing.catalog_id !== p.catalogId) throw new HttpException('Idempotency key already belongs to another catalog',409);
@@ -280,14 +322,7 @@ class Api {
         const id=idSchema.parse(route.split('/')[2]);
         const [previous]=await db.query("SELECT error FROM jobs WHERE id=$1 AND tenant_id=$2 AND status='needs_person'",[id,user.tenant_id]);
         if(previous && /uncertain provider|needs reconciliation|reconcile before/i.test(previous.error||'')) throw new HttpException('This generation has an uncertain provider result. Open the unfinished hero shot and use Start a fresh generation to request a new attempt.',409);
-        const job=await db.transaction(async tx=>{
-          const [queued]=await tx.query(`UPDATE jobs SET status='queued',error=NULL,available_at=now(),manual_retries=manual_retries+1
-            WHERE id=$1 AND tenant_id=$2 AND status='needs_person' RETURNING reel_id,batch_id`,[id,user.tenant_id]);
-          if (!queued) return null;
-          if (queued.reel_id) await tx.query("UPDATE reels SET status='queued',error=NULL WHERE id=$1 AND tenant_id=$2 AND status='needs_person'",[queued.reel_id,user.tenant_id]);
-          await tx.query("UPDATE batches SET status='running',error=NULL WHERE id=$1 AND tenant_id=$2 AND status='needs_person'",[queued.batch_id,user.tenant_id]);
-          return queued;
-        });
+        const [job]=await db.query("UPDATE jobs SET status='queued',error=NULL WHERE id=$1 AND tenant_id=$2 AND status='needs_person' RETURNING *",[id,user.tenant_id]);
         if(!job) throw new HttpException('Job not available to retry',404); return send({ok:true});
       }
       if (method === 'GET' && /^\/assets\/[^/]+$/.test(route)) {

@@ -1,4 +1,4 @@
-import { cp, mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 
 let apiOrigin;
 try {
@@ -13,6 +13,7 @@ if (apiOrigin.protocol !== 'https:' || apiOrigin.username || apiOrigin.password 
 }
 
 const output = new URL('../.vercel/output/', import.meta.url);
+await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await cp(new URL('../frontend/dist/', import.meta.url), new URL('static/', output), { recursive: true });
 const config = {

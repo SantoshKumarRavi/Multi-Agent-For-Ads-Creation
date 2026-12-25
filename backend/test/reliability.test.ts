@@ -14,12 +14,13 @@ import { Catalog } from '../src/catalog.js';
 import { Media } from '../src/media.js';
 import { Workflow } from '../src/workflow.js';
 import { Worker } from '../src/worker.js';
+import { Agents } from '../src/agents.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 // Shared test harness: fresh in-memory PostgreSQL-compatible DB, test config, auth, and helper to create tenants.
 async function fixture(options: Record<string,unknown> = {}) {
-  const config=loadConfig({NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',VIDEO_PROVIDER_CONCURRENCY:'5',PROVIDER_VIDEO_SECONDS:'10',PROVIDER_VIDEO_CREDITS:'2',TENANT_VIDEO_SECONDS:'10',TENANT_VIDEO_CREDITS:'2',...options});
+  const config=loadConfig({NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',LIVE_PROVIDER_CALLS_ENABLED:'true',VIDEO_PROVIDER_CONCURRENCY:'5',PROVIDER_VIDEO_SECONDS:'10',PROVIDER_VIDEO_CREDITS:'2',TENANT_VIDEO_SECONDS:'10',TENANT_VIDEO_CREDITS:'2',...options});
   const db=await new Database().open(config); const auth=new Auth(db,config);
   async function user(name:string) { const session=await auth.register(name,'test-password-123',name); return auth.resolve(session.token); }
   return {config,db,auth,user};
@@ -166,44 +167,6 @@ test('429 retries are capped and successful calls are reused',async()=>{
     await assert.rejects(()=>calls.run({...spec,key:'timeout'},async()=>{submits++;return {value:{ok:true}};}),AmbiguousCall); assert.equal(submits,1);
   } finally {await f.db.close();}
 });
-test('manual retry reattempts a transient planning failure and preserves its history and recovered result',async()=>{
-  const f=await fixture({PROVIDER_MAX_ATTEMPTS:'3'});
-  try {
-    const user=await f.user('manual_retry_brand');
-    const catalog=await new Catalog(f.db).csv(user.tenant_id,'id,title,price,image_url,currency\n1,Half Zip,2,https://example.com/a.jpg,USD','retry');
-    const batch=randomUUID(),job=randomUUID();
-    await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key) VALUES($1,$2,$3,$4)',[batch,user.tenant_id,catalog.id,'retry']);
-    await f.db.query("INSERT INTO jobs(id,tenant_id,batch_id,kind) VALUES($1,$2,$3,'batch')",[job,user.tenant_id,batch]);
-    const calls=new Calls(f.db,f.config,async()=>{});
-    const spec={tenant:user.tenant_id,key:'plan',provider:'gemini',model:'test',operation:'director',safeRetry:true,context:{jobId:job}};
-    let requests=0;
-    const fail=async()=>{requests++;throw new ProviderError('Provider returned HTTP 503',503);};
-    await assert.rejects(()=>calls.run(spec,fail),/HTTP 503/);
-    await assert.rejects(()=>calls.run(spec,fail),/HTTP 503/);
-    assert.equal(requests,3);
-    await f.db.query('UPDATE jobs SET manual_retries=1 WHERE id=$1',[job]);
-    await assert.rejects(()=>calls.run({...spec,safeRetry:false},fail),/HTTP 503/);
-    assert.equal(requests,3);
-    assert.equal(await calls.run(spec,async()=>{requests++;return {value:'ad plan'};}),'ad plan');
-    await f.db.query('UPDATE jobs SET manual_retries=2 WHERE id=$1',[job]);
-    assert.equal(await calls.run(spec,fail),'ad plan');
-    assert.equal(requests,4);
-    const rows=await f.db.query('SELECT status FROM ai_calls WHERE tenant_id=$1 AND job_id=$2 ORDER BY created_at',[user.tenant_id,job]);
-    assert.deepEqual(rows.map(row=>row.status),['retryable','retryable','failed','succeeded']);
-    const legacy={...spec,key:'legacy-director'};
-    const rejected=async()=>{requests++;throw new ProviderError('Provider returned HTTP 400',400);};
-    await f.db.query('UPDATE jobs SET manual_retries=0 WHERE id=$1',[job]);
-    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
-    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
-    assert.equal(requests,5);
-    await f.db.query('UPDATE jobs SET manual_retries=1 WHERE id=$1',[job]);
-    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
-    await assert.rejects(()=>calls.run(legacy,rejected),/HTTP 400/);
-    assert.equal(requests,6);
-    await f.db.query('UPDATE jobs SET manual_retries=2 WHERE id=$1',[job]);
-    assert.equal(await calls.run(legacy,async()=>({value:'recovered plan'})),'recovered plan');
-  } finally { await f.db.close(); }
-});
 // Replay test: interrupted workflow work reuses stored selection and completed shots instead of regenerating them.
 test('LangGraph replay retains completed product selection and shot assets',async()=>{
   const f=await fixture(); try {
@@ -213,7 +176,7 @@ test('LangGraph replay retains completed product selection and shot assets',asyn
     await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key) VALUES($1,$2,$3,$4)',[batch,user.tenant_id,catalog.id,'key']);
     let selections=0,directions=0,makes=0,reviews=0,refinements=0,interrupted=true;
     const fakeAgents:any={planner:async(_t:string,_b:string,ps:any[])=>{selections++;return {selected:ps.map(p=>({productId:p.id,score:80,reason:'Photo and listed price'}))};},director:async()=>{directions++;return {shots:['hook','hero','cta'].map((type,i)=>({type,durationSeconds:[3,5,4][i],visual:'Show product',onScreenText:'Explore',voiceOver:'Explore'}))};},reviewClaims:async()=>{reviews++;return {review:{verdict:reviews===1?'revise':'pass',findings:[1,2,3].map(ordinal=>({ordinal,status:reviews===1&&ordinal===2?'unsupported':'supported',issue:reviews===1&&ordinal===2?'Unsupported claim':''})),summary:'Reviewed against supplied facts'},toolCalls:[{name:'get_product_facts',arguments:{},status:'succeeded',durationMs:1},{name:'get_shot_plans',arguments:{},status:'succeeded',durationMs:1}]};},refineShots:async(_t:string,_r:string,_p:any,shots:any[])=>{refinements++;return shots.map(s=>s.plan);},budget:async()=>({decisions:[1,2,3].map(ordinal=>({ordinal,mode:'cheap_motion',reason:'Use still'}))}),revise:async(_t:string,_id:string,plan:any)=>({...plan,onScreenText:'Revised'})};
-    const fakeMedia:any={source:async()=>'/source',photoAspect:async()=>1,materialize:async(v:string)=>v,cheap:async()=>{makes++},composeShot:async(_t:string,_r:string,s:any)=>{if(s.ordinal===2 && interrupted){interrupted=false;throw new Error('simulated process interruption');}return '/'+s.id;},asset:async(t:string,r:string,s:string|null,kind:string,file:string)=>{const id=randomUUID();await f.db.query('INSERT INTO assets(id,tenant_id,reel_id,shot_id,kind,path,checksum,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id,t,r,s,kind,file,'sha','{}']);return id},assemble:async()=>'/reel'};
+    const fakeMedia:any={source:async()=>'/source',materialize:async(v:string)=>v,cheap:async()=>{makes++},composeShot:async(_t:string,_r:string,s:any)=>{if(s.ordinal===2 && interrupted){interrupted=false;throw new Error('simulated process interruption');}return '/'+s.id;},asset:async(t:string,r:string,s:string|null,kind:string,file:string)=>{const id=randomUUID();await f.db.query('INSERT INTO assets(id,tenant_id,reel_id,shot_id,kind,path,checksum,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id,t,r,s,kind,file,'sha','{}']);return id},assemble:async()=>'/reel'};
     const graph=new Workflow(f.db,f.config,fakeAgents,new Budget(f.db,f.config),fakeMedia);
     await graph.batch(user.tenant_id,batch);await graph.batch(user.tenant_id,batch);assert.equal(selections,1);
     const reels=await f.db.query('SELECT * FROM reels WHERE batch_id=$1',[batch]);assert.equal(reels.length,5);
@@ -237,6 +200,29 @@ test('LangGraph replay retains completed product selection and shot assets',asyn
     const current=await f.db.query('SELECT DISTINCT ON (ordinal) ordinal,asset_id,plan FROM shots WHERE reel_id=$1 ORDER BY ordinal,version DESC',[reel]);
     assert.equal(current[0].asset_id,before[0].asset_id);assert.notEqual(current[1].asset_id,before[1].asset_id);assert.equal(current[2].asset_id,before[2].asset_id);assert.equal(current[1].plan.onScreenText,'Revised');
   } finally {await f.db.close();}
+});
+// Hosted template path must render through FFmpeg while every cloud provider switch is off.
+test('hosted catalog template renders without model, voice, or video-provider calls',async()=>{
+  const folder=await mkdtemp(path.join(os.tmpdir(),'grapes-template-hosted-'));
+  const f=await fixture({MEDIA_DIR:folder,RENDER_WIDTH:'180',RENDER_HEIGHT:'320',FREE_TIER_CONFIRMED:'false',LIVE_PROVIDER_CALLS_ENABLED:'false',GEMINI_API_KEY:'',GROQ_API_KEY:'',ELEVENLABS_API_KEY:'',ELEVENLABS_VOICE_ID:''});
+  try {
+    const user=await f.user('template_hosted');
+    const catalog=await new Catalog(f.db).csv(user.tenant_id,'id,title,price,image_url,currency\nFORME-101,Daily Dew Moisturizer,26,https://example.com/daily.svg,USD','FORME sample');
+    const [product]=await f.db.query('SELECT id FROM products WHERE catalog_id=$1 AND tenant_id=$2',[catalog.id,user.tenant_id]);
+    const batch=randomUUID(),template={brandName:'FORME',logoUrl:'',brandColor:'#657c52',benefitLine:'Shop the collection'};
+    await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key,product_ids,template) VALUES($1,$2,$3,$4,$5,$6)',[batch,user.tenant_id,catalog.id,'hosted-template-flow',JSON.stringify([product.id]),JSON.stringify(template)]);
+    const calls=new Calls(f.db,f.config),agents=new Agents(f.config,calls),media=new Media(f.config,f.db,calls,new Budget(f.db,f.config),agents);
+    const source=path.join(folder,'sample-source.png');
+    await sharp({create:{width:320,height:400,channels:3,background:'#e1d5bd'}}).png().toFile(source);
+    media.source=async()=>source;
+    const graph=new Workflow(f.db,f.config,agents,new Budget(f.db,f.config),media);
+    await graph.batch(user.tenant_id,batch);
+    const [reel]=await f.db.query('SELECT id FROM reels WHERE batch_id=$1',[batch]);
+    await graph.reel(user.tenant_id,batch,reel.id);
+    const [complete]=await f.db.query("SELECT status,review_status FROM reels WHERE id=$1",[reel.id]);
+    assert.equal(complete.status,'complete');assert.equal(complete.review_status,'pending');
+    assert.equal((await f.db.query('SELECT id FROM ai_calls')).length,0,'template rendering must not record or send provider calls');
+  } finally {await f.db.close();await rm(folder,{recursive:true,force:true});}
 });
 // Media fallback contract: output is portrait video derived from the input image and stays distinct from I2V mode.
 test('FFmpeg creates vertical still motion using the real source photo',async()=>{

@@ -1,52 +1,92 @@
-# Production release from the feature branch
+# Frontend release to Vercel
 
-Release from `codex/catalog-to-reels-feature-upgrades`, the head of PR #1. The Vercel production deployment is independent of merging the PR.
+The Vercel project serves the Vite frontend and proxies `/api` to the existing Render backend. The frontend can be released without starting a render, but keep the current API origin and do not change provider configuration as part of a frontend-only release.
 
-## Architecture
+## Build and package
 
-Vercel serves the Vite build and forwards `/api` requests to a long-running Docker backend over HTTPS. This preserves the browser's same-origin session and media routes. Run the existing Docker image with `PROCESS_ROLE=all` on a host that keeps the queue worker alive. Use the same feature commit for both components.
+From the repository root in PowerShell:
 
-For the supervised demo, `render.yaml` defines a single free Docker web service running the API and worker with concurrency 1. Select the feature branch when importing the Blueprint. Render's Free service can sleep when idle, pausing queue progress, so use an always-on service for unattended rendering. The frontend project is `catalog-to-reels` in the `santhosh1` Vercel workspace.
+```powershell
+$env:VITE_WORKSPACE_ENABLED = "false"
+$env:GRAPES_API_ORIGIN = "https://catalog-to-reels-api-us.onrender.com"
+npm run build
+npm run prepare:vercel
+npx vercel deploy --prebuilt --prod
+```
 
-## Release steps
+Keep `VITE_WORKSPACE_ENABLED=false` while the API or its database is unhealthy; the public page will show a temporary offline state. Set it to `true` only after the health and signed-in checks below pass.
 
-1. Deploy the feature commit's Docker image to the chosen backend host. In its secret store, configure the PostgreSQL session-pooler URL, private media storage, agent provider, narration, and transcription settings from `backend/.env.example`. Set `HOST=0.0.0.0`, `WORKER_ENABLED=true`, and `FRONTEND_URL` to the Vercel production origin. Verify account limits before enabling cloud calls. Limit demo access before exposing provider-backed rendering publicly.
-2. Verify the backend at `/api/health`. A response with `readiness.canRender=true` means the required settings are present. Verify actual provider behavior with a controlled render.
-3. In the feature checkout, run `npm ci`, `npm run build`, and `npm test`. Link the intended Vercel project with `npx vercel link` after signing in. Set `GRAPES_API_ORIGIN` in the local shell to the backend HTTPS origin, then run `node scripts/prepare-vercel.mjs` and `npx vercel deploy --prebuilt --prod`. Use a clean build output for every release. The script packages only the static frontend and proxy rules.
-4. Verify the Vercel URL returns the UI and `/api/health` returns backend JSON. Then sign in with the demo account, check catalog access, and submit one approved test batch. Confirm the worker finishes it and an authenticated video plays.
+The API origin is the current Oregon service recorded in the release history. Verify it with `/api/health` before a release if the deployment has moved. `prepare:vercel` rejects non-HTTPS origins, credentials, paths and query strings. It packages only `frontend/dist` and the `/api` proxy route into `.vercel/output`.
 
-## Current status
+If Vercel CLI is not installed or authenticated, install it from the official npm package and complete the normal account login. Link the `catalog-to-reels` project in the `santhosh1` workspace before deploying. Keep `.vercel` local and ignored; do not commit project credentials or provider secrets.
 
-### December 9 reel details refresh recovery
+## Verify
 
-The Vercel frontend built from commit `fd060da` validates API responses before parsing JSON. Reel details remain visible through temporary read failures and refresh automatically. In an isolated Chrome check the page retained saved details through an HTML 503, an HTML 200, and malformed JSON before recovering. In production Chrome the new frontend loaded the existing Frontpack reel and showed all three shots complete. Verification did not start a reel or use any model quota.
+1. Open the production URL and confirm the signed-out product preview renders.
+2. Open `/api/health` through the Vercel origin and confirm the proxy returns backend health JSON.
+3. Confirm login still works with a provisioned demo account and that a signed-in dashboard loads.
+4. Do not submit a generation batch as part of a frontend-only release.
 
-### December 9 Slides recovery and workflow history
+The signed-out preview is illustrative. Provider-backed generation may use accounts with changing quotas or separate billing; the preview itself makes no model or video call.
 
-Production backend commit `19fd569` and its Vercel frontend allow a manual retry of saved Gemini HTTP 400 errors and show the recorded stage state, provider attempts, and claims review tool outcomes. Older 400 records with only a status explicitly say that no specific reason was retained. The build and 23 automated tests passed.
+## Current production status · December 25, 2026
 
-In production Chrome, the Slides panel showed manual selection, a failed Director, and a Budget Agent that had not yet run. Retrying from the panel made a fresh Director request, then recorded claims review, budget, all three shots, and assembly. The first generated hero was rejected for adding wheels. The accepted retry was used in the final reel. The 12.02-second portrait video played in Chrome. No other reel was retried.
+The public Vercel frontend is live, including the interactive sample walkthrough, silent 12-second local sample reel and anonymous survey link (latest deployment `dpl_B6jjwQqDD1JsTDk4JP5FBWziVjTr`). Its sign-in panel is replaced by a service-status message while the hosted workspace is unavailable. A read-only local database doctor check found the configured `DATABASE_URL` and CA certificate, reached the Supabase pooler, then received `XX000 FATAL (ENOTFOUND) tenant/user postgres.<project-ref> not found`. The corresponding `SUPABASE_URL` host does not resolve. The Supabase dashboard redirects this browser to sign-in, so the active project reference and connection details cannot be recovered from account state here. The local mode below is for a single machine and is not deployed to Vercel. Keep the public page framed as a sample walkthrough until a valid hosted database connection is established and the health, login, dashboard, and workflow checks above pass.
 
-### December 9 Half Zip planning retry
+There is also a backend source mismatch to resolve before calling the product production-ready. The Render API service is configured for GitHub branch `codex/provider-400-hotfix` and was last shown running commit `19fd569`; that remote branch currently points to `fd060da`. This checkout is branch `codex/grapes-interview-productization`, at `381c6f1`, with uncommitted backend changes. The Vercel deployment is frontend-only and did not update Render. After the database connection is recovered, review and release the intended backend commit to the Render service, then repeat health, login, dashboard, and workflow verification.
 
-The Half Zip Director stalled after three Gemini HTTP 503 responses. The previous retry replayed the terminal provider error, and the UI incorrectly showed advice for an uncertain video submission. The updated reel card names the failed step and provider and offers a contextual action. Explicit retry opens a bounded attempt series for safe provider calls after a transient error and preserves prior attempts and successful results.
+## Live service recheck · December 25, 2026
 
-Render backend commit `df7b1cb` and the matching Vercel frontend were released. The build and all 23 tests passed. In production Chrome, the Half Zip card reported the Director failure. The card's retry generated a new successful Director call and the same reel completed. Its 12.02-second portrait preview loaded and played in Chrome. Testing was scoped to Half Zip.
+The public Vercel root still returns HTTP 200. A 15-second request to both `https://catalog-to-reels.vercel.app/api/health` and the configured Render origin's `/api/health` timed out without a response. Render's current application log view confirms repeated process restarts followed by `XX000 FATAL (ENOTFOUND) tenant/user postgres.vtztzxiflqxhhokxsupg not found`. This is a database endpoint/tenant configuration failure, not evidence that the API is healthy after a cold start. Keep the public workspace flag disabled until the configured database endpoint is recovered and the signed-in workflow is verified against the running service.
 
-### December 9 product motion and narration
+The local demo is currently reachable at `http://127.0.0.1:3000/` on the development machine. Chrome was signed into the existing local preview workspace and showed one completed synthetic reel with three finished shots. It uses persistent local PGlite and local files; it is not a remotely shareable customer workspace. The user-facing page states these limitations.
 
-Backend commit `971f0b8` is live on Render in Oregon. The video prompt selects a single camera move from the product title, photo proportions, and shot number. Retries vary the direction and generated footage still goes through the visual critic. Photo mode uses an eased camera movement with a safe margin and records the selected move on the shot asset. The Docker image bundles the same Piper voice as the Windows setup for ElevenLabs HTTP 402, with eSpeak NG as the last fallback. The image build synthesizes a test WAV with the pinned Piper model.
+## Public feedback form (2026-12-25)
 
-The build and all 22 automated tests passed. A focused FFmpeg check verified expected movement and visible margins on every frame across six paths. A Linux Piper smoke check produced a speech WAV. The Beanie production test completed the hook, Hugging Face hero, and call to action, with Piper narration and Groq captions on each shot. The 12.02-second 720 × 1280 H.264/AAC MP4 decoded in FFmpeg. The first Hugging Face take tipped the Beanie despite the requested pull-back. The deployed follow-up explicitly anchors the product and adds unwanted motion terms to the Space's negative prompt. Review sampled frames for motion as part of the release check. The existing critic reviews product identity.
+The public demo links to the anonymous product research survey: https://docs.google.com/forms/d/e/1FAIpQLScFRTf5wyGeaAhcOBgK0i9MADsjpLet-8CWXKQICCIdGrYfag/viewform. The form's response page loads without requiring a response email. The current front-end-only deployment is `dpl_B6jjwQqDD1JsTDk4JP5FBWziVjTr` at https://catalog-to-reels.vercel.app/.
 
-The follow-up regenerated only the Beanie hero and reused the hook and call-to-action assets. The identity critic rejected the first retry for adding a patch to the cuff. The accepted retry kept the hat upright with a slight camera move and changing light in the reviewed frames. Some frames contained faint generated text below the product. FFmpeg decoded the reassembled production MP4 at the same dimensions and duration.
+## Public preview refresh · December 25, 2026
 
-### December 9 provider hotfix
+Deployment `dpl_B6jjwQqDD1JsTDk4JP5FBWziVjTr` is ready and aliased to the production URL. The landing page was rebuilt with `VITE_WORKSPACE_ENABLED=false`, so it does not expose sign-in while the backend is unavailable. The hosted-status copy no longer promises restoration or video generation; it points visitors to the synthetic walkthrough, sample reel download, X updates and the anonymous feedback form. The production page was reloaded and verified to show those links, and the sample video points to `/sample-reel.mp4`. Unauthenticated HTTP checks returned 200 for the page, 200 `video/mp4` for the sample reel (542,861 bytes), and 200 `image/png` for its poster.
 
-Gemini rejected the Director request from the Singapore service with HTTP 400 because of the server location. Production now proxies to the [Oregon backend](https://catalog-to-reels-api-us.onrender.com/) using the same database and private media storage. The previous worker was suspended before the retry. The hotfix exposes only a short, allowlisted reason for Gemini HTTP 400 errors and keeps raw provider payloads out of the log. Only the existing Beanie reel job was requeued. Its Director, claims review, and budget calls succeeded on the Oregon worker.
+At the time of this earlier check, the read-only doctor could not log into the hosted database and the Supabase project dashboard was unavailable. This was a transient state; see the newer recovery recheck below. It should not be treated as the current service status.
 
-### December 9 Beanie completion
+The intended recovery sequence was to verify the Supabase project, validate its connection, release the intended backend source, then verify sign-in, dashboard and a complete workflow before enabling public workspace access.
 
-ElevenLabs returned HTTP 402 at narration. The Oregon container now falls back to local eSpeak NG narration for that specific status, including when an existing provider rejection is read from the ledger. Groq word timing and FFmpeg still handle captions and assembly. Beanie completed all three shots. The hero was generated and passed visual review. The hook and call to action used motion from the original photo. The 12-second 720 × 1280 H.264/AAC MP4 downloaded through the authenticated production endpoint and decoded fully with FFmpeg. The hotfix build and all 22 tests passed. No other reel was submitted for this verification.
+## Single-machine no-provider mode (2026-12-25)
 
-The production deployment was built from commit `c032893` on the feature branch. The local build and all 22 automated tests passed. The [Vercel frontend](https://catalog-to-reels.vercel.app/) responded with HTTP 200, and the [Render Docker service](https://catalog-to-reels-api.onrender.com/) reported live in Singapore. Render has one worker, public registration is closed, and the database CA is mounted as a secret file. Through Vercel, the API returned `canRender=true` and `canGenerateVideo=true`. A provisioned demo account signed in, received a session cookie, and accessed `/api/me` and `/api/workflow`. An unauthenticated registration request returned HTTP 403. No paid provider calls or new render jobs were submitted during these checks. Check the first complete provider-backed render during the production demo.
+Set `LOCAL_DEMO_MODE=true` and `VITE_WORKSPACE_ENABLED=true` in PowerShell before `npm run setup`, then run `npm run doctor` and `npm start`. This opts into persistent PGlite, local files, deterministic catalog-grounded storyboards, FFmpeg source-photo motion and silent catalog-text exports. It skips hosted storage and does not call AI, voice, transcription, or video providers, even when cloud credentials exist in the local environment. It is explicitly rejected with `NODE_ENV=production`. Keep the API bound to `127.0.0.1`; do not set the workspace flag in the public Vercel build.
+
+Evidence: `npm run build` succeeded. `npm run doctor` reported persistent PGlite and FFmpeg/FFprobe available. A local API workflow created a synthetic catalog item using the project's own sample poster, queued one reel, completed three `cheap_motion` shots with zero AI calls, served a 12-second H.264 720×1280 MP4, then restarted the backend and confirmed the account and reel remained in the local database. This validates the local workflow, not hosted multiuser production or AI-generated motion.
+
+## API and database recovery recheck · December 25, 2026
+
+The Supabase dashboard now reports the `Grapes` project as Healthy on its Free/Nano plan. The current read-only `npm run doctor -w backend` exits successfully: it verifies TLS connectivity and initialized application schema. A fresh CLI probe to the production Vercel proxy timed out once after 20 seconds; a retry then returned `ok: true` in 0.6 seconds, with `canRender: true` and `canGenerateVideo: true`. These checks establish reachability at the time of the successful request and configured capability only; they do not establish stable uptime, a signed-in end-to-end workflow or provider billing status. Supabase's dashboard also shows recent request errors in its last-hour aggregate, and Render's Free instance may sleep between requests, so monitor logs and cold-start behavior during future smoke checks.
+
+The local browser preview remains in `LOCAL_DEMO_MODE`, with source-photo motion and silent catalog text overlays; its end-to-end sample is verified, but it is single-machine and does not call AI or hosted storage. The public Vercel build remains on the no-call sample preview with workspace sign-in disabled. Do not enable public hosted generation yet: provider configuration and application-level budgets cannot guarantee zero charges, and no full hosted login-to-export check has been completed. Next release work is to reconcile the intended backend commit with Render's configured source, confirm no-charge provider account/quotas, then do a bounded authenticated smoke check that does not invoke generation before considering a customer pilot.
+
+## Server-side launch guard changes · December 25, 2026
+
+The clean production-source branch `codex/zero-cost-provider-guard` added a fail-closed provider-call guard and a default-off public-registration setting. Every provider adapter call requires both `LIVE_PROVIDER_CALLS_ENABLED=true` and `FREE_TIER_CONFIRMED=true`; registration defaults to closed. Its production build succeeded and PR [#2](https://github.com/SantoshKumarRavi/Multi-Agent-For-Ads-Creation/pull/2) merged into the Render-tracked `codex/provider-400-hotfix` branch. PR [#3](https://github.com/SantoshKumarRavi/Multi-Agent-For-Ads-Creation/pull/3) then aligned `render.yaml` with that branch and explicitly set `LIVE_PROVIDER_CALLS_ENABLED=false`; the manifest keeps automatic deploys off. The live Render origin still returns the previous readiness shape after repeated checks, with generation reported ready; a malformed unauthenticated registration probe returns 403. Source and manifest are aligned, but the service needs a manual Render deploy/sync before the guard is live. After that action, verify `/api/health` reports provider calls blocked by default. Keep the public Vercel workspace flag false until that deployed behavior is verified.
+
+## Public preview wording refresh · December 25, 2026
+
+The local preview copy now says hosted sign-in is not open yet, rather than describing the API as offline. It labels the flow as a synthetic, silent sample with no AI calls and changes the hero from a guaranteed “week of stories” to “stories ready to review.” `npm run build` passed and `npm run prepare:vercel` produced a prebuilt artifact at `.vercel/output` pointing to the existing Render API. The public sample reel was inspected at 2, 6 and 10 seconds: all three cuts keep the product name and scene text readable in a 360-pixel-wide preview. `ffprobe` confirmed H.264, 720×1280, 25 fps and 12 seconds, with no audio stream. A CLI fetch of the live Vercel JS bundle still found the previous “Workspace temporarily offline” wording. The new prebuilt preview is ready but not published because no Vercel CLI session/token is available in this environment. Continue using the existing public page and do not claim the wording change is live until it is deployed and verified.
+
+## Live release recheck · December 25, 2026
+
+Fresh CLI requests returned HTTP 200 for the Vercel page, its `/api/health` proxy and the Render API origin. The API still returns only `ok`, empty `missing` and `videoMissing` lists, and `canRender`/`canGenerateVideo` as true; it does not expose the merged provider-call guard's blocked-by-default readiness state. The deployed Vercel bundle still contains “Workspace temporarily offline” and does not contain the new “Sign-in is not open yet” copy. It does include the sample-reel link. This confirms the built preview and merged backend source have not reached the corresponding live deployments. No Render or Vercel CLI is installed, and no Render deploy hook/API key or Vercel token is present in the current shell. Keep hosted registration and provider calls closed; deployment and live guard verification remain outstanding.
+
+## Hunch Accelerator product-flow update · December 25, 2026
+
+The working tree now follows the public Hunch Accelerator self-serve flow: Shopify-style CSV import → one saved dynamic template → selected-SKU render and preview → human approval → Meta supplementary feed CSV → manual CSV refresh with changed-SKU detection. The feed uses `video[0].url`, preserves catalog item IDs, excludes unavailable items, and exposes approved MP4 links without requiring a Meta fetcher to hold a workspace cookie. A render creates stable, random feed tokens stored as hashes; exporting again rotates tokens for the same asset. Price or catalog changes reset previous approval.
+
+`npm run build` passed for frontend and backend. A local isolated PGlite/FFmpeg walk-through imported two SKUs, changed one SKU, marked the other unpublished, rendered and approved the changed SKU, exported a CSV, then fetched its MP4 link with no cookie (HTTP 200, `video/mp4`, 321,197 bytes). FFprobe confirmed H.264 720×1280 at 12 seconds. This validates the local workflow and token route only. The output remains silent source-photo motion. Local feed URLs point to localhost and cannot be fetched by Meta; these changes are not deployed to the public site or hosted API. The image used for this smoke run was the existing illustrative sample poster, so its embedded sample labels overlapped the template text; use a clean product image for the next visual-quality pass.
+
+
+### Demo asset refresh · December 25, 2026
+
+Regenerated `frontend/public/sample-reel.mp4` with the clean single-template product-card demo. `npm run demo:reel` succeeded; FFprobe reports H.264, 720×1280, 25 fps and 12 seconds, silent. This replaces the earlier sample image with embedded labels that overlapped the template card. `npm run build` also passed for frontend and backend. The refreshed asset was published to the production Vercel domain in deployment dpl_3t3cHmxjcL1HetzUQdfEaGu4g8ET. 
+## Production frontend published · December 25, 2026
+ 
+Deployment dpl_3t3cHmxjcL1HetzUQdfEaGu4g8ET is READY and aliased to https://catalog-to-reels.vercel.app/. Anonymous CLI checks returned HTTP 200 for the landing page and silent sample MP4. The frontend keeps hosted sign-in closed because the Render API database is still unavailable; use the separately running local demo for authenticated catalog workflow review. The backend changes were pushed to codex/grapes-interview-productization but have not been deployed to Render.

@@ -27,7 +27,7 @@ Our intended low-cost equivalent keeps the same catalog → template → product
 
 1. Create a fresh production account and load the synthetic sample catalog without relying on an external sample-data API.
 2. Render one SKU with AI-provider flags off; provider-call table remains empty.
-3. Verify the video is H.264 MP4, 720×1280, 25 fps, 12 seconds, readable on a narrow phone preview, with no text clipping or price/discount mismatch.
+3. Verify the video is H.264 MP4, 720×1280, 30 fps, 12 seconds, readable on a narrow phone preview, with no text clipping or price/discount mismatch.
 4. Approve one SKU and reject one; only the approved item is present in the exported feed.
 5. Download a feed URL without a workspace cookie and confirm it is a valid video response.
 6. Re-upload a changed catalog; changed price invalidates the prior approval and sold-out items disappear from the feed.

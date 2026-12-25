@@ -50,6 +50,8 @@ Keep the product narrow: **Catalog → Template → SKU preview → Approve → 
 
 The current public web index did not surface reliable unsponsored X posts from merchants specifically about catalog-video production cost or product-feed video workflows. That is an evidence gap, not proof that the pain is absent. Hunch's own public positioning supports a testable workflow hypothesis: merchants value keeping product-specific media aligned with catalog IDs, price, promotions and stock while publishing into campaigns they already run. Validate it with store-owner interviews and real onboarding sessions before claiming demand or savings.
 
+For future build-in-public clips, X's current creative guidance recommends mobile-first framing, visible product/branding, captions or text overlays, and short video. Its video ad spec recommends H.264 and 30 fps; this is a paid-ad spec, so use it as a compatibility target rather than a claim about organic reach. The synthetic reel now renders at 720×1280, 30 fps, 12 seconds.
+
 ## Sources
 
 - [Hunch Accelerator overview, workflow and pricing](https://www.hunchads.com/blog/hunch-or-hunch-accelerator)
@@ -57,3 +59,5 @@ The current public web index did not surface reliable unsponsored X posts from m
 - [Hunch template collections and Meta catalog sync](https://help.hunchads.com/en/articles/17674525-template-collections-in-hunch-light)
 - [Hunch public Catalog Product Video page](https://www.hunchads.com/product-level-video)
 - [Meta for Business: catalog product video feed fields](https://www.facebook.com/business/news/catalog-product-video-a-new-solution-to-maximize-automation-performance)
+- [X Business: creative best practices](https://business.x.com/en/advertising/creative-best-practices)
+- [X Help Center: video ad creative specifications](https://help.x.com/en/business-and-advertising/creative-ad-specifications)

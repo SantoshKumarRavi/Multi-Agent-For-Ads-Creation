@@ -51,7 +51,8 @@ const post=(url:string,body:unknown={})=>api(url,{method:'POST',body:JSON.string
 function App() {
   // Local React state mirrors the authenticated user and latest server snapshot; the DB remains the source of truth.
   const workspaceAvailable = import.meta.env.DEV || import.meta.env.VITE_WORKSPACE_ENABLED === 'true';
-  const [me,setMe]=useState<any>(null),[data,setData]=useState<Data|null>(null),[tab,setTab]=useState('catalog'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[authMode,setAuthMode]=useState<'login'|'register'>(workspaceAvailable?'register':'login');
+  const registrationAvailable = import.meta.env.DEV || import.meta.env.VITE_PUBLIC_REGISTRATION_ENABLED === 'true';
+  const [me,setMe]=useState<any>(null),[data,setData]=useState<Data|null>(null),[tab,setTab]=useState('catalog'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[authMode,setAuthMode]=useState<'login'|'register'>('login');
   const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[brand,setBrand]=useState(''),[previewStage,setPreviewStage]=useState(0);
   const [catalog,setCatalog]=useState(''),[expanded,setExpanded]=useState(''),[comments,setComments]=useState<Record<string,string>>({});
   const pendingBatches = useRef(new Map<string, { key: string; models: ModelSelection; productIds?: string[]; videoModel?: string; template: CreativeTemplate }>());
@@ -219,7 +220,7 @@ function App() {
             <label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="At least 8 characters" minLength={8} required /></label>
             {error && <div className="error">{error}</div>}
             <button className="primary full" disabled={busy}>{authMode === 'login' ? 'Sign in' : 'Create free workspace'}</button>
-            {(import.meta.env.DEV || import.meta.env.VITE_WORKSPACE_ENABLED === 'true') && <button type="button" className="link" onClick={() => { setError(''); setAuthMode(authMode === 'login' ? 'register' : 'login'); }}>{authMode === 'login' ? 'New here? Create an account' : 'Already have an account? Sign in'}</button>}
+            {registrationAvailable && <button type="button" className="link" onClick={() => { setError(''); setAuthMode(authMode === 'login' ? 'register' : 'login'); }}>{authMode === 'login' ? 'New here? Create an account' : 'Already have an account? Sign in'}</button>}
           </form>
         ) : (
           <div className="auth-card service-paused">

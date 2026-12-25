@@ -19,7 +19,7 @@ import { promisify } from 'node:util';
 
 // Shared test harness: fresh in-memory PostgreSQL-compatible DB, test config, auth, and helper to create tenants.
 async function fixture(options: Record<string,unknown> = {}) {
-  const config=loadConfig({NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',VIDEO_PROVIDER_CONCURRENCY:'5',PROVIDER_VIDEO_SECONDS:'10',PROVIDER_VIDEO_CREDITS:'2',TENANT_VIDEO_SECONDS:'10',TENANT_VIDEO_CREDITS:'2',...options});
+  const config=loadConfig({NODE_ENV:'test',DATABASE_URL:'',FREE_TIER_CONFIRMED:'true',LIVE_PROVIDER_CALLS_ENABLED:'true',VIDEO_PROVIDER_CONCURRENCY:'5',PROVIDER_VIDEO_SECONDS:'10',PROVIDER_VIDEO_CREDITS:'2',TENANT_VIDEO_SECONDS:'10',TENANT_VIDEO_CREDITS:'2',...options});
   const db=await new Database().open(config); const auth=new Auth(db,config);
   async function user(name:string) { const session=await auth.register(name,'test-password-123',name); return auth.resolve(session.token); }
   return {config,db,auth,user};

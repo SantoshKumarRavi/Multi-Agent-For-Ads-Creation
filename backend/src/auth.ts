@@ -19,9 +19,21 @@ export function verifyPassword(password: string, hash: string) {
 // Session/auth service instantiated in main.ts and used by registration, login, logout, and protected API requests.
 export class Auth {
   private attempts = new Map<string, { count: number; until: number }>();
+  private registrationAttempts = new Map<string, { count: number; until: number }>();
   constructor(private db: Database, private config: Config) {}
+  // Apply a small per-IP window before creating workspaces so public sign-up cannot be used to exhaust free-tier storage.
+  private allowRegistration(ip: string) {
+    const now = Date.now();
+    if (this.registrationAttempts.size > 10000) for (const [key, value] of this.registrationAttempts) if (value.until < now) this.registrationAttempts.delete(key);
+    const limit = this.registrationAttempts.get(ip) ?? { count: 0, until: now + 3600000 };
+    if (limit.until < now) { limit.count = 0; limit.until = now + 3600000; }
+    limit.count++;
+    this.registrationAttempts.set(ip, limit);
+    if (limit.count > 5) throw new HttpException('Too many workspace sign-up attempts. Try again in one hour.', 429);
+  }
   // Create tenant, user, and initial tenant budget in one transaction, then issue a session.
-  async register(username: string, password: string, brand: string) {
+  async register(username: string, password: string, brand: string, ip?: string) {
+    if (ip) this.allowRegistration(ip);
     const userId = randomUUID(), tenantId = randomUUID();
     const hash = passwordHash(password);
     try {

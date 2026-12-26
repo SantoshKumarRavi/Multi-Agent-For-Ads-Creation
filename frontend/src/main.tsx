@@ -51,8 +51,10 @@ const post=(url:string,body:unknown={})=>api(url,{method:'POST',body:JSON.string
 function App() {
   // Local React state mirrors the authenticated user and latest server snapshot; the DB remains the source of truth.
   const workspaceAvailable = import.meta.env.DEV || import.meta.env.VITE_WORKSPACE_ENABLED === 'true';
-  const registrationAvailable = import.meta.env.DEV || import.meta.env.VITE_PUBLIC_REGISTRATION_ENABLED === 'true';
-  const [me,setMe]=useState<any>(null),[data,setData]=useState<Data|null>(null),[tab,setTab]=useState('catalog'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[authMode,setAuthMode]=useState<'login'|'register'>('login');
+  const buildRegistrationAvailable = import.meta.env.DEV || import.meta.env.VITE_PUBLIC_REGISTRATION_ENABLED === 'true';
+  const [serverRegistrationAvailable,setServerRegistrationAvailable]=useState(false);
+  const registrationAvailable = buildRegistrationAvailable || serverRegistrationAvailable;
+  const [me,setMe]=useState<any>(null),[data,setData]=useState<Data|null>(null),[tab,setTab]=useState('catalog'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[authMode,setAuthMode]=useState<'login'|'register'>(buildRegistrationAvailable?'register':'login');
   const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[brand,setBrand]=useState(''),[previewStage,setPreviewStage]=useState(0);
   const [catalog,setCatalog]=useState(''),[expanded,setExpanded]=useState(''),[comments,setComments]=useState<Record<string,string>>({});
   const pendingBatches = useRef(new Map<string, { key: string; models: ModelSelection; productIds?: string[]; videoModel?: string; template: CreativeTemplate }>());
@@ -144,6 +146,13 @@ function App() {
 
   // Read persisted dashboard state; optional quota refresh forces a provider snapshot update.
   async function refresh(forceQuota=false){ try { const value=await api(forceQuota?'/dashboard?refreshQuota=1':'/dashboard'); setData(value); setCatalog(old=>old||value.catalogs[0]?.id||''); } catch(e){setError((e as Error).message);} }
+  // Trust the backend registration gate so hosted UI never advertises sign-up that the API will reject.
+  useEffect(()=>{
+    if(!workspaceAvailable||buildRegistrationAvailable)return;
+    let active=true;
+    api('/health').then((health:any)=>{if(active&&health.readiness?.canRegister){setServerRegistrationAvailable(true);setAuthMode('register');}}).catch(()=>{});
+    return()=>{active=false;};
+  },[workspaceAvailable,buildRegistrationAvailable]);
   // On first mount, restore an existing cookie session; no session means the auth form is shown.
   useEffect(()=>{ if(workspaceAvailable) api('/me').then(setMe).catch(()=>{}); },[workspaceAvailable]);
   // Once signed in, load dashboard state and poll persisted progress; clean up polling when user changes/unmounts.

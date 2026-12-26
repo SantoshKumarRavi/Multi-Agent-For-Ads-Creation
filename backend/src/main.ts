@@ -64,7 +64,7 @@ class Api {
           throw new HttpException('Hosted sign-up is currently closed.', 403);
         }
         const session = route === '/register'
-          ? await (async () => { const p = registration.parse(body); return auth.register(p.username,p.password,p.brand || p.username); })()
+          ? await (async () => { const p = registration.parse(body); return auth.register(p.username,p.password,p.brand || p.username,req.ip || 'unknown'); })()
           : await (async () => { const p = credentials.parse(body); return auth.login(p.username,p.password,req.ip || 'unknown'); })();
         res.cookie('grapes_session',session.token,{httpOnly:true,sameSite:'strict',secure:config.NODE_ENV==='production',maxAge:86400000,path:'/'});
         return send({ok:true});
@@ -342,6 +342,7 @@ class Api {
 // Configure Nest/Express middleware, same-origin browser access, built frontend serving, local bind, and worker start.
 async function startWeb() {
   const app=await NestFactory.create(AppModule,{bodyParser:false});
+  app.getHttpAdapter().getInstance().set('trust proxy',1);
   app.use(express.json({limit:'3mb'})); app.use(cookieParser());
   app.use((req:Request,res:Response,next:express.NextFunction)=>{
     const started=Date.now(),route=req.path.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,':id').replace(/\?.*$/,'');

@@ -129,5 +129,18 @@ CREATE TABLE IF NOT EXISTS review_events (
 CREATE INDEX IF NOT EXISTS jobs_claim ON jobs(status,locked_until);
 CREATE INDEX IF NOT EXISTS products_tenant ON products(tenant_id,catalog_id);
 CREATE INDEX IF NOT EXISTS calls_tenant ON ai_calls(tenant_id,created_at);
+CREATE TABLE IF NOT EXISTS leads (
+ id text PRIMARY KEY, reference text UNIQUE NOT NULL, name text NOT NULL, email text NOT NULL,
+ store_url text, goal text, message text, source text, sku_count integer NOT NULL DEFAULT 0,
+ catalog_csv text, audit jsonb NOT NULL DEFAULT '{}', studio jsonb NOT NULL DEFAULT '{}',
+ ip_hash text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS leads_created ON leads(created_at DESC);
+CREATE TABLE IF NOT EXISTS public_renders (
+ id text PRIMARY KEY, token_hash text UNIQUE NOT NULL, storage_path text NOT NULL,
+ filename text NOT NULL, mime text NOT NULL, bytes integer NOT NULL,
+ meta jsonb NOT NULL DEFAULT '{}', ip_hash text, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS public_renders_created ON public_renders(created_at DESC);
 INSERT INTO schema_migrations(version) VALUES(1) ON CONFLICT DO NOTHING;
 `;

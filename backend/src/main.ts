@@ -7,6 +7,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { fetchCatalogFromUrl, fetchRemoteImage, PublicFetchError } from './public.js';
 import { loadConfig, readiness } from './config.js';
 import { Database } from './database.js';
 import { Auth, digest } from './auth.js';
@@ -43,6 +45,23 @@ const credentials = z.object({username:z.string().regex(/^[a-zA-Z0-9_.-]{3,40}$/
 const registration = credentials.extend({brand:z.string().min(1).max(80).optional()});
 const idSchema = z.string().uuid();
 
+// In-memory per-IP throttle for unauthenticated studio routes. It is intentionally simple and
+// resets on deploy/sleep; durable storage caps live in the database.
+const publicRate = new Map<string, { count: number; until: number }>();
+function limitPublic(bucket: string, req: Request, limit: number, windowMs: number) {
+  const now = Date.now();
+  if (publicRate.size > 20000) for (const [key, entry] of publicRate) if (entry.until < now) publicRate.delete(key);
+  const key = `${bucket}:${req.ip || 'unknown'}`;
+  const entry = publicRate.get(key) ?? { count: 0, until: now + windowMs };
+  if (entry.until < now) { entry.count = 0; entry.until = now + windowMs; }
+  entry.count++;
+  publicRate.set(key, entry);
+  if (entry.count > limit) throw new HttpException('Too many requests from this network. Try again a little later.', 429);
+}
+function publicOrigin(req: Request) {
+  return config.NODE_ENV === 'production' ? new URL(config.FRONTEND_URL).origin : `${req.protocol}://${req.get('host')}`;
+}
+
 @Controller('api')
 class Api {
   // Catch-all route dispatcher for this compact API; branches validate inputs and use the session-derived tenant.
@@ -53,7 +72,100 @@ class Api {
       const body = req.body ?? {};
       const send = (data: unknown) => res.json(data);
       // Health and login/register are the only routes handled before resolving an existing authenticated session.
-      if (method === 'GET' && route === '/health') return send({ok:true, readiness:readiness(config)});
+      if (method === 'GET' && route === '/health') return send({ok:true, release:'2026-12-27-public-studio', readiness:readiness(config), capabilities:{publicStudio:true, publicRenderHosting:true, publicCatalogImport:true, publicImageProxy:true, leads:true, mediaStorage:media.storage.enabled}});
+      // Public studio routes: catalog URL import, CORS-safe image proxy, lead capture, and rendered video hosting.
+      if (method === 'POST' && route === '/leads') {
+        limitPublic('leads', req, 20, 3600000);
+        const p = z.object({
+          name: z.string().trim().min(1).max(100), email: z.string().trim().email().max(200),
+          storeUrl: z.string().trim().max(500).default(''), goal: z.string().trim().max(160).default(''),
+          message: z.string().trim().max(2000).default(''), source: z.string().trim().max(80).default('landing'),
+          skuCount: z.coerce.number().int().min(0).max(100000).default(0),
+          catalogCsv: z.string().max(400000).optional(), audit: z.unknown().optional(), studio: z.unknown().optional(),
+        }).parse(body);
+        const auditText = JSON.stringify(p.audit ?? {}); const studioText = JSON.stringify(p.studio ?? {});
+        if (auditText.length > 40000 || studioText.length > 40000) throw new HttpException('Audit payload is too large.', 400);
+        let id = randomUUID(); let reference = '';
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const candidate = `GR-${randomBytes(3).toString('hex').toUpperCase()}`;
+          const existing = await db.query('SELECT id FROM leads WHERE reference=$1', [candidate]);
+          if (!existing.length) { reference = candidate; break; }
+        }
+        if (!reference) throw new HttpException('Could not allocate an audit reference. Try again.', 503);
+        await db.query(`INSERT INTO leads(id,reference,name,email,store_url,goal,message,source,sku_count,catalog_csv,audit,studio,ip_hash)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+          [id, reference, p.name, p.email.toLowerCase(), p.storeUrl || null, p.goal || null, p.message || null, p.source, p.skuCount, p.catalogCsv ?? null, auditText, studioText, digest(req.ip || 'unknown')]);
+        return send({ok:true, id, reference});
+      }
+      if (method === 'POST' && route === '/public/catalog/import-url') {
+        limitPublic('catalog-import', req, 30, 3600000);
+        const p = z.object({ url: z.string().trim().min(8).max(1000) }).parse(body);
+        const result = await fetchCatalogFromUrl(p.url);
+        return send(result);
+      }
+      if (method === 'GET' && route === '/public/image') {
+        limitPublic('image-proxy', req, 900, 3600000);
+        const url = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+        if (!url) throw new HttpException('url query parameter is required', 400);
+        const { bytes, contentType } = await fetchRemoteImage(url);
+        res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        return res.type(contentType).send(bytes);
+      }
+      if (method === 'POST' && route === '/public/renders') {
+        limitPublic('render-upload', req, 24, 3600000);
+        const [daily] = await db.query("SELECT count(*)::int AS count FROM public_renders WHERE created_at > now() - interval '24 hours'");
+        if (Number(daily?.count ?? 0) >= 360) throw new HttpException('The free public hosting capacity for today is full. Download your MP4s and try again tomorrow.', 429);
+        let bytes: Buffer; let filenameHeader = '';
+        if (Buffer.isBuffer(body)) {
+          bytes = body; filenameHeader = String(req.get('x-render-filename') ?? '');
+        } else {
+          const p = z.object({ dataBase64: z.string().max(12000000), filename: z.string().max(120).optional() }).parse(body);
+          bytes = Buffer.from(p.dataBase64, 'base64'); filenameHeader = p.filename ?? '';
+        }
+        if (bytes.length < 1024 || bytes.length > 9_000_000) throw new HttpException('Rendered video must be between 1 KB and 9 MB.', 400);
+        const isMp4 = bytes.length > 12 && bytes.subarray(4, 8).toString('ascii') === 'ftyp';
+        const isWebm = bytes.length > 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+        if (!isMp4 && !isWebm) throw new HttpException('Only MP4 or WebM video files are accepted.', 400);
+        const mime = isMp4 ? 'video/mp4' : 'video/webm'; const ext = isMp4 ? 'mp4' : 'webm';
+        const metaHeader = req.get('x-render-meta') ?? '';
+        let meta: Record<string, unknown> = {};
+        if (metaHeader) {
+          if (metaHeader.length > 12000) throw new HttpException('Render metadata is too large.', 400);
+          try {
+            const parsedMeta = JSON.parse(Buffer.from(metaHeader, 'base64').toString('utf8'));
+            if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) meta = parsedMeta as Record<string, unknown>;
+          } catch { throw new HttpException('Render metadata header is invalid.', 400); }
+        }
+        if (JSON.stringify(meta).length > 8000) throw new HttpException('Render metadata is too large.', 400);
+        const safeName = filenameHeader.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').replace(/\.(mp4|webm)$/i, '') || 'catalog-video';
+        const filename = `${safeName.slice(0, 100)}.${ext}`;
+        const id = randomUUID(); const token = randomBytes(32).toString('hex');
+        let storagePath: string;
+        if (media.storage.enabled) {
+          const key = `public-renders/${id}.${ext}`;
+          await media.storage.upload(key, bytes, mime);
+          storagePath = 'supabase://' + key;
+        } else {
+          const dir = path.join(config.MEDIA_DIR, 'public-renders');
+          await mkdir(dir, { recursive: true });
+          await writeFile(path.join(dir, `${id}.${ext}`), bytes);
+          storagePath = `public-renders/${id}.${ext}`;
+        }
+        await db.query('INSERT INTO public_renders(id,token_hash,storage_path,filename,mime,bytes,meta,ip_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+          [id, digest(token), storagePath, filename, mime, bytes.length, JSON.stringify(meta), digest(req.ip || 'unknown')]);
+        return send({ id, url: `${publicOrigin(req)}/api/public/render/${token}`, bytes: bytes.length, mime, filename });
+      }
+      if (method === 'GET' && /^\/public\/render\/[a-f0-9]{64}$/.test(route)) {
+        const token = route.split('/').at(-1)!;
+        const [render] = await db.query('SELECT storage_path,filename,mime FROM public_renders WHERE token_hash=$1', [digest(token)]);
+        if (!render) throw new HttpException('Public video not found', 404);
+        const file = await media.materialize(render.storage_path);
+        res.setHeader('Content-Type', render.mime);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Content-Disposition', `inline; filename="${render.filename.replace(/[^a-zA-Z0-9._-]+/g, '-')}"`);
+        return res.sendFile(file);
+      }
       if (method === 'GET' && route === '/metrics') {
         const token=req.get('authorization')?.replace(/^Bearer\s+/i,'');
         if(config.NODE_ENV==='production'&&(!config.METRICS_TOKEN||token!==config.METRICS_TOKEN))return res.status(404).end();
@@ -333,6 +445,7 @@ class Api {
       throw new HttpException('Not found',404);
     } catch (e) {
       if (e instanceof ZodError) return res.status(400).json({error:e.issues.map(i=>`${i.path.join('.')}: ${i.message}`).join('; ')});
+      if (e instanceof PublicFetchError) return res.status(e.status).json({error:e.message});
       if (e instanceof HttpException) return res.status(e.getStatus()).json({error:e.message});
       appLog.error('http.request.failed',{errorType:(e as Error)?.name||'UnknownError'}); return res.status(500).json({error:'Request failed. Check the server log.'});
     }
@@ -343,7 +456,9 @@ class Api {
 async function startWeb() {
   const app=await NestFactory.create(AppModule,{bodyParser:false});
   app.getHttpAdapter().getInstance().set('trust proxy',1);
-  app.use(express.json({limit:'3mb'})); app.use(cookieParser());
+  app.use(express.json({limit:'16mb'}));
+  app.use('/api/public/renders', express.raw({type:['video/mp4','video/webm'],limit:'12mb'}));
+  app.use(cookieParser());
   app.use((req:Request,res:Response,next:express.NextFunction)=>{
     const started=Date.now(),route=req.path.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,':id').replace(/\?.*$/,'');
     const requestId=randomUUID();

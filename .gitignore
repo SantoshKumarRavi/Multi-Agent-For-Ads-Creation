@@ -12,3 +12,6 @@ backend/certs/*.pem
 evidence/
 *.tsbuildinfo
 backend/tmp/
+tmp/
+opencode.json
+*.local

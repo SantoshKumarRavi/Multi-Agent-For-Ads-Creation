@@ -104,3 +104,53 @@ Merged PR #7 (`01a6c49`, 30 fps output) and deployed Vercel production deploymen
 PR #9 enabled production sign-in while keeping public registration hidden. Vercel deployment `dpl_4zFEb1RhMBvovuWjpXZUcQWzNqwQ` is READY at `https://catalog-to-reels.vercel.app/`. The Render service was switched from `codex/provider-400-hotfix` to `main` and deployed commit `b3235f4` in deployment `dep-dcn901avcj2c73cvks80`. `/api/health` reports `LIVE_PROVIDER_CALLS_ENABLED` missing, `canRender:false`, and `canRegister:false`; deterministic catalog-template rendering remains available without model/provider calls.
 
 Authenticated production checks through the Vercel proxy returned 200 for login, dashboard, and logout. The demo workspace has the pre-existing catalog and reel data. A synthetic three-product FORMÉ catalog was imported, a single template saved, and one explicit-template batch rendered all three SKUs. Each completed reel reported zero provider-call records. All three reels were approved; the Meta supplementary feed returned 200 and contained five approved products (two pre-existing plus the three new sample products). All five public `video[0].url` links returned HTTP 200 `video/mp4` and began streaming bytes without a workspace cookie. This verifies the current production path: sign in → import catalog → save template → render → approve → export feed. Public registration and AI/video providers remain disabled. Free-tier Render processing is sequential and can take a few minutes for three products.
+
+## Instant Studio public release · December 27, 2026
+
+This release adds the zero-login Instant Studio, the Hunch-style landing page and the public lead/hosting routes. The legacy authenticated workspace, workers and provider settings are unchanged and still gated by their existing flags.
+
+**What is new**
+
+- Frontend: `#/` landing page and `#/studio` Instant Studio (catalog → template → browser render → review → publish/export), the Get Custom Catalog Audit modal, and real client-side rendering at 1080×1920 / 1080×1350, 30 fps H.264/AAC MP4. New frontend libs: `frontend/src/lib/{catalog,templates,renderer,audio,recorder,storage,export,studio-api,persist}.ts`; new UI in `frontend/src/ui/`; styles in `frontend/src/style.css` and `frontend/src/studio.css`; fonts bundled from `@fontsource-variable/archivo`, `@fontsource-variable/inter` and `@fontsource/instrument-serif`.
+- Backend: `backend/src/public.ts` (SSRF-guarded fetch on `node:https` with browser navigation headers and streaming cap, Shopify/CSV normalizers, image proxy, render hosting) and routes `POST /api/leads`, `POST /api/public/catalog/import-url`, `GET /api/public/image`, `POST /api/public/renders`, `GET /api/public/render/:token`. Schema adds `leads` and `public_renders`. `GET /api/health` adds `capabilities.publicStudio` and release tag `2026-12-27-public-studio`.
+- Docs: `docs/hunch-gap-analysis.md`, this section, README Instant Studio section and the Impact log entry.
+
+**Local verification already done (dev machine)**
+
+- `npm test` → 27/27 pass (includes 4 public-route tests). `npx tsc -p frontend/tsconfig.json --noEmit` and `npx tsc -p backend/tsconfig.json --noEmit` clean. `npm run build -w frontend` passes (≈371 kB JS / 63 kB CSS, 114 kB JS gzip).
+- Chrome E2E against Vite `:5173` + API `:3000`: landing page renders with no broken images; 8-product demo catalog; URL import of `https://www.beardbrand.com` returned 24 live products; CSV upload and paste CSV paths parse, skip invalid rows with a message, and proxy external images; 9:16 8s and 4:5 6s renders recorded at 1080×1920 and 1080×1350; `ffprobe` on a downloaded MP4 reports H.264 Baseline + AAC-LC, 48 kHz stereo, 8.16 s, ≈3.51 Mb/s, `yuv420p`.
+- Approve → persist across reload, Publish → public URL served with `video/mp4`; export stage stats/table/actions and local-HTTP feed warning verified; Meta feed CSV logic covered by a local check (latest approved render per SKU, HTTPS `video[0].url`, HTTPS `image_link`).
+- Lead capture verified both paths: API up (`POST /api/leads` → 200, reference `GR-…`) and API down (queued in `localStorage` under `catalog-reels:lead-queue`, reference `LOCAL-…`).
+
+**Deploy steps**
+
+```powershell
+# 1) merge/push to main — Render auto-deploys the backend from main
+# 2) confirm the Render health shape exposes capabilities.publicStudio
+Invoke-WebRequest -UseBasicParsing https://catalog-to-reels-api-us.onrender.com/api/health -TimeoutSec 60 | Select-Object -ExpandProperty Content
+# 3) build and deploy the frontend prebuilt output
+$env:VITE_WORKSPACE_ENABLED = "false"
+$env:GRAPES_API_ORIGIN = "https://catalog-to-reels-api-us.onrender.com"
+npm run build
+npm run prepare:vercel
+npx --yes vercel@latest deploy --prebuilt --prod
+```
+
+`prepare:vercel` only routes `/api/*` to Render and serves `static/` for the SPA (`^/$` → `/index.html`); the app uses hash routes so no extra rewrite is required.
+
+**Production verification checklist**
+
+1. `GET https://catalog-to-reels-api-us.onrender.com/api/health` returns 200 with `capabilities.publicStudio.enabled=true` and `release:"2026-12-27-public-studio"`. (The free Render instance may cold-start in up to ~60 s.)
+2. `GET https://catalog-to-reels.vercel.app/api/health` returns the same shape through the Vercel proxy.
+3. Landing page at `https://catalog-to-reels.vercel.app/` shows live previews, no broken images, working `#/studio` navigation.
+4. Studio: render 1–3 reels, approve one, publish it and confirm the returned URL starts with `https://catalog-to-reels.vercel.app/api/public/render/` and serves `video/mp4` without cookies. On production the feed-ready row count increments because the hosted URL is HTTPS.
+5. Submit the audit form; confirm a `GR-…` reference and a 200 on `POST /api/leads`.
+6. URL import against a live Shopify store; if a store WAF returns 429, the UI suggests retrying or uploading a CSV. The demo catalog and CSV paths do not depend on external network access.
+7. Never enable `VITE_WORKSPACE_ENABLED=true` for this release unless the legacy hosted workspace checks also pass.
+
+**Known limits at release**
+
+- Hosting public renders stores the file in Supabase Storage when the Render environment has storage configured, otherwise on local `MEDIA_DIR` disk (not durable on a free Render instance across redeploys). A free Render instance also sleeps between requests. Hosted video links are best-effort, not a CDN — re-publish a reel if its link stops resolving. The backend records the `public_renders` row in PostgreSQL either way.
+- Upload limit for renders is 12 MB; local publish of a ~3.4 MB MP4 took 5–6 s on the dev machine, so allow for cold starts and upload time on production.
+- Browser video encoding is real-time and tab-visibility dependent, as with any `MediaRecorder` pipeline.
+- No real customer lead has been acquired yet; the audit form is a conversion surface, not proof of demand.

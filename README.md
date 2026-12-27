@@ -2,6 +2,30 @@
 
 Catalog-to-video workflow for Shopify products: **Connect catalog → Build one template → Preview and approve each SKU → Export a Meta supplementary feed**. The no-provider local path uses FFmpeg to make silent product-photo motion. It does not call AI or paid media services.
 
+## Instant Studio (public, no login) · December 27, 2026
+
+Open `/` for the public landing page and **Open the Instant Studio** (`#/studio`) for the zero-login, Hunch-caliber workspace. Everything runs in the browser with zero paid APIs and zero required accounts:
+
+1. **Catalog** — starts with a real 8-product **Beardbrand** snapshot (pulled from live Shopify `products.json`, images bundled in `frontend/public/catalog/beardbrand/`), or import a public Shopify store URL, upload a CSV export (Shopify or generic `title, price, image_url`), or paste CSV. Pick up to 3 SKUs per batch.
+2. **Template** — 5 presets (Volt Drop, Editorial, Midnight, Citrus Pop, Swiss Grid), live canvas preview, hook/benefit/CTA copy, offer badge, brand/accent colors, optional logo, 9:16 (1080×1920) or 4:5 (1080×1350), 6/8/10s, music toggle.
+3. **Render & review** — records real H.264/AAC MP4s in the browser (Canvas 2D + `MediaRecorder` + WebAudio-synthesized music bed; WebM fallback). Renders are saved in IndexedDB and survive refresh; approve, reject, download, publish or delete each reel.
+4. **Publish & export** — publish approved reels to public HTTPS URLs, download approved MP4s, and download a Meta catalog feed CSV with `video[0].url` and `image_link` validation. The export table explains why any row is not feed-ready.
+
+**Lead capture:** the **Get Custom Catalog Audit** modal computes a real client-side audit from the loaded catalog (SKU counts, discount depth, long titles, missing HTTPS image links, render estimate, prioritized findings), posts it with the lead to `POST /api/leads`, shows a `GR-XXXXXX` reference and queues locally (`catalog-reels:lead-queue`, reference `LOCAL-XXXXXX`) when the API is unreachable.
+
+**Public backend routes (no cookies, per-IP throttled, SSRF-guarded, size-capped):** `POST /api/leads`, `POST /api/public/catalog/import-url`, `GET /api/public/image`, `POST /api/public/renders`, `GET /api/public/render/:token`. Data lives in the `leads` and `public_renders` tables. `GET /api/health` reports a `capabilities` block including `publicStudio`.
+
+For the benchmark and remaining gaps, see [the Hunch gap analysis](docs/hunch-gap-analysis.md). Release steps and the production verification checklist are in [the production release guide](docs/production-release.md); the measured outcomes are in [Impact/2026-12-27-instant-studio-public-launch.md](Impact/2026-12-27-instant-studio-public-launch.md).
+
+To run the studio locally against a development API (from the repo root, in two terminals):
+
+```powershell
+# terminal 1 — API on http://127.0.0.1:3000 (no Supabase required for the public routes)
+cd backend; $env:PORT='3000'; $env:WORKER_ENABLED='false'; $env:NODE_ENV='development'; npx tsx src/main.ts
+# terminal 2 — Vite dev server on http://localhost:5173 (proxies /api to :3000)
+npm run dev -w frontend
+```
+
 ## Current status
 
 The product flow now imports a Shopify-style CSV, stores a reusable brand template, refreshes an existing catalog by stable item ID, reports changed and unavailable SKUs, and renders one reviewable MP4 per selected SKU. The feed export uses Meta's `video[0].url` field and includes only approved, available products. See [the Hunch Accelerator product reference](marketing/market-analysis-2026-12-25.md).

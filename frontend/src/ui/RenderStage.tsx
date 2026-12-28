@@ -41,63 +41,78 @@ export default function RenderStage(props: Props) {
     );
   }
 
+  const renderActions = busy ? (
+    <button type="button" className="btn small ghost danger" onClick={props.onCancel}><Square size={13} fill="currentColor" /> Cancel renders</button>
+  ) : (
+    <>
+      <button type="button" className="btn small ghost" onClick={props.onReEdit}><Pencil size={15} /> Edit template</button>
+      <button type="button" className="btn small ghost" onClick={props.onRenderAgain}><RotateCcw size={15} /> Render again</button>
+      <button type="button" className="btn small accent" onClick={props.onContinue}>Review &amp; export <ArrowRight size={15} /></button>
+    </>
+  );
+
   return (
     <div className="stage">
-      <div className={`render-summary ${busy ? 'working' : allSettled && !errorCount ? 'complete' : ''}`}>
-        <div className="render-summary-copy">
-          {busy ? <Loader2 size={22} className="spin" /> : errorCount ? <AlertTriangle size={22} /> : <Check size={22} />}
-          <div>
-            <strong>{busy ? `Rendering ${targets.length} reel${targets.length === 1 ? '' : 's'} in parallel` : allSettled ? `Batch finished in ${overallElapsed.toFixed(1)}s` : 'Batch ready to review'}</strong>
-            <span>{busy ? `${overallElapsed.toFixed(1)}s elapsed · keep this tab visible so Chrome records every frame` : `${doneCount} of ${targets.length} rendered${errorCount ? ` · ${errorCount} failed` : ''} · ${formatDurationLabel(config.duration)} each · ${PRESET_BY_ID[config.preset].name} template`}</span>
+      {jobList.length > 0 ? (
+        <div className={`render-summary ${busy ? 'working' : allSettled && !errorCount ? 'complete' : ''}`}>
+          <div className="render-summary-copy">
+            {busy ? <Loader2 size={22} className="spin" /> : errorCount ? <AlertTriangle size={22} /> : <Check size={22} />}
+            <div>
+              <strong>{busy ? `Rendering ${targets.length} reel${targets.length === 1 ? '' : 's'} in parallel` : allSettled ? `Batch finished in ${overallElapsed.toFixed(1)}s` : 'Batch ready to review'}</strong>
+              <span>{busy ? `${overallElapsed.toFixed(1)}s elapsed · keep this tab visible so Chrome records every frame` : `${doneCount} of ${targets.length} rendered${errorCount ? ` · ${errorCount} failed` : ''} · ${formatDurationLabel(config.duration)} each · ${PRESET_BY_ID[config.preset].name} template`}</span>
+            </div>
           </div>
+          <div className="render-summary-actions">{renderActions}</div>
         </div>
-        <div className="render-summary-actions">
-          {busy ? (
-            <button type="button" className="btn small ghost danger" onClick={props.onCancel}><Square size={13} fill="currentColor" /> Cancel renders</button>
-          ) : (
-            <>
-              <button type="button" className="btn small ghost" onClick={props.onReEdit}><Pencil size={15} /> Edit template</button>
-              <button type="button" className="btn small ghost" onClick={props.onRenderAgain}><RotateCcw size={15} /> Render again</button>
-              <button type="button" className="btn small accent" onClick={props.onContinue}>Review &amp; export <ArrowRight size={15} /></button>
-            </>
-          )}
+      ) : (
+        <div className="render-summary">
+          <div className="render-summary-copy">
+            <Check size={22} />
+            <div>
+              <strong>Saved reels on this device</strong>
+              <span>{sessionRecords.length} earlier render{sessionRecords.length === 1 ? '' : 's'} restored from this browser for the loaded catalog</span>
+            </div>
+          </div>
+          <div className="render-summary-actions">{renderActions}</div>
         </div>
-      </div>
+      )}
 
-      <div className="jobs-grid">
-        {targets.map((product, index) => {
-          const job = jobs[product.id] ?? { status: 'queued', elapsed: 0 };
-          const pct = Math.min(100, Math.round((job.elapsed / config.duration) * 100));
-          return (
-            <article key={product.id} className={`job-card job-${job.status}`}>
-              <div className="job-preview">
-                <canvas
-                  width={canvasWidth} height={canvasHeight}
-                  ref={element => { miniCanvases.current[product.id] = element; }}
-                  aria-label={`${product.title} live render preview`}
-                />
-                <div className="job-overlay">
-                  {job.status === 'rendering' && <span className="job-live"><span className="live-dot" /> REC {job.elapsed.toFixed(1)}s</span>}
-                  {job.status === 'queued' && <span className="job-state"><Loader2 size={16} className="spin" /> Queued…</span>}
-                  {job.status === 'done' && <span className="job-state done"><Check size={16} /> Recorded</span>}
-                  {job.status === 'error' && <span className="job-state fail"><AlertTriangle size={16} /> Render failed</span>}
-                  {job.status === 'cancelled' && <span className="job-state fail"><Square size={14} /> Cancelled</span>}
+      {jobList.length > 0 && (
+        <div className="jobs-grid">
+          {targets.map((product, index) => {
+            const job = jobs[product.id] ?? { status: 'queued', elapsed: 0 };
+            const pct = Math.min(100, Math.round((job.elapsed / config.duration) * 100));
+            return (
+              <article key={product.id} className={`job-card job-${job.status}`}>
+                <div className="job-preview">
+                  <canvas
+                    width={canvasWidth} height={canvasHeight}
+                    ref={element => { miniCanvases.current[product.id] = element; }}
+                    aria-label={`${product.title} live render preview`}
+                  />
+                  <div className="job-overlay">
+                    {job.status === 'rendering' && <span className="job-live"><span className="live-dot" /> REC {job.elapsed.toFixed(1)}s</span>}
+                    {job.status === 'queued' && <span className="job-state"><Loader2 size={16} className="spin" /> Queued…</span>}
+                    {job.status === 'done' && <span className="job-state done"><Check size={16} /> Recorded</span>}
+                    {job.status === 'error' && <span className="job-state fail"><AlertTriangle size={16} /> Render failed</span>}
+                    {job.status === 'cancelled' && <span className="job-state fail"><Square size={14} /> Cancelled</span>}
+                  </div>
                 </div>
-              </div>
-              <div className="job-info">
-                <span className="job-index">REEL 0{index + 1} · {size.width}×{size.height}</span>
-                <strong>{product.title}</strong>
-                <div className="progress-track"><span style={{ width: `${job.status === 'done' ? 100 : pct}%` }} /></div>
-                <div className="job-meta">
-                  <span>{job.status === 'done' ? 'Saved to device' : `${Math.min(config.duration, job.elapsed).toFixed(1)}s / ${config.duration.toFixed(1)}s`}</span>
-                  <span>{pct}%</span>
+                <div className="job-info">
+                  <span className="job-index">REEL 0{index + 1} · {size.width}×{size.height}</span>
+                  <strong>{product.title}</strong>
+                  <div className="progress-track"><span style={{ width: `${job.status === 'done' ? 100 : pct}%` }} /></div>
+                  <div className="job-meta">
+                    <span>{job.status === 'done' ? 'Saved to device' : `${Math.min(config.duration, job.elapsed).toFixed(1)}s / ${config.duration.toFixed(1)}s`}</span>
+                    <span>{pct}%</span>
+                  </div>
+                  {job.error && <p className="job-error">{job.error}</p>}
                 </div>
-                {job.error && <p className="job-error">{job.error}</p>}
-              </div>
-            </article>
-          );
-        })}
-      </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
 
       {sessionRecords.length > 0 && (
         <section className="review-section">

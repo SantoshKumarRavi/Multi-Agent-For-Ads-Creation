@@ -104,7 +104,9 @@ export default function Studio({ onHome, onAudit }: Props) {
   const targets = useMemo(() => selectedProducts.slice(0, 3), [selectedProducts]);
   const previewProduct = useMemo(() => catalog.products.find(product => product.id === previewProductId && product.available) || targets[0] || available[0] || catalog.products[0] || null, [catalog, previewProductId, targets, available]);
   const previewAssets = useTemplateAssets(previewProduct, config);
-  const sessionRecords = useMemo(() => renders.filter(record => sessionIds.includes(record.id)), [renders, sessionIds]);
+  const catalogProductIds = useMemo(() => new Set(catalog.products.map(product => product.id)), [catalog.products]);
+  // Show both the reels recorded in this tab and earlier renders for the loaded catalog (restored from IndexedDB after a refresh).
+  const sessionRecords = useMemo(() => renders.filter(record => sessionIds.includes(record.id) || catalogProductIds.has(record.productId)), [renders, sessionIds, catalogProductIds]);
 
   // Persist studio state on this device so a refresh never loses catalog, selection or design.
   useEffect(() => { saveCatalog(catalog); }, [catalog]);

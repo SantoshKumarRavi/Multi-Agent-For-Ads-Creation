@@ -14,7 +14,7 @@ structural and visual benchmarks were captured.
 | Landing narrative | Huge uppercase hero (“Build, launch, learn. 10X FASTER.”), proof-rich sections, many real video examples, DPA + CPV positioning, “DPAs THAT ACTUALLY WORK” | Hero with live rendered video previews, interactive before/after DPA showcase, honest metrics, comparison table, FAQ |
 | Creative examples | Gallery of auto-generated product videos per category | Provide live canvas previews of real products rendered by the same engine that records MP4s |
 | Entry flow | Hunch core product is demo/sales-led (`REQUEST A DEMO`); Accelerator (`catalog-video.ai`) is self-serve via signup with starter credits, 3-step onboarding, pricing tiers (CPV/Collections/Enriched Feeds) | Remove every invite/login dead end: open a pre-loaded studio instantly, no account, real MP4s rendered in-browser |
-| Output | Generated video ads (DPA/CPV) with motion, typography, offers, music | Ship a real 1080×1920 / 1080×1350 30fps H.264/AAC MP4 renderer with kinetic type, offers, music bed and approval/hosting/feed export |
+| Output | Generated video ads (DPA/CPV) with motion, typography, offers, music | Ship a real 1080×1920 / 1080×1350 / 1080×1080 30fps H.264/AAC MP4 renderer with kinetic type, offers, music bed and approval/hosting/feed export |
 | Ops / conversion | Lead capture forms, demo booking, pricing plans | “Get Custom Catalog Audit” modal computes a real instant audit from the loaded catalog, posts the lead + audit, and returns a reference ID |
 
 ## Gaps before Phase 2
@@ -44,9 +44,11 @@ structural and visual benchmarks were captured.
     Product selection limited to 3 SKUs/batch; offer-first sorting; unavailable rows skipped.
   - **Template step** — 5 presets (Volt Drop, Editorial, Midnight, Citrus Pop, Swiss Grid),
     live canvas preview with play/pause and SKU switching, hook/benefit/CTA copy, offer badge
-    mode, brand colors, accent swatches, optional logo upload, 9:16 / 4:5, 6/8/10s, toggles.
+    mode, brand colors, accent swatches, optional logo upload, 9:16 / 4:5 / 1:1 square
+    DPA, 6/8/10s, toggles.
   - **Render & review step** — parallel real 30 fps H.264/AAC MP4 encoding (up to 3 SKUs) at
-    1080×1920 / 1080×1350. Chrome/Edge use an offline WebCodecs `VideoEncoder`/`AudioEncoder`
+    1080×1920 / 1080×1350 / 1080×1080 (square uses a horizontal product-left / copy-right layout
+    so square catalog photos are never cropped). Chrome/Edge use an offline WebCodecs `VideoEncoder`/`AudioEncoder`
     pipeline with an `OfflineAudioContext` music bed and fast-start `mp4-muxer` container (software
     H.264 High profile, `yuv420p` limited range, exact frame count and duration, faster than
     realtime); browsers without that path fall back to realtime Canvas + `MediaRecorder` capture
@@ -73,7 +75,7 @@ structural and visual benchmarks were captured.
   approve/reject review and audit insights, not live ROAS optimization.
 - Browsers without WebCodecs AAC/H.264 encoding fall back to realtime `MediaRecorder`, which is
   tab-visibility dependent and can drop frames. The default Chrome/Edge path encodes offline and
-  deterministically (3 × 8s reels in ≈7.6s measured in production), but still uses the visitor’s
+  deterministically (3 × 8s reels in ≈6–8s measured in production), but still uses the visitor’s
   own device rather than a server render farm like Hunch’s.
 - Account workspaces, team roles, billing and bulk 100+ SKU queuing remain out of scope for the
   free public studio; legacy authenticated API/worker flows are retained for compatibility.

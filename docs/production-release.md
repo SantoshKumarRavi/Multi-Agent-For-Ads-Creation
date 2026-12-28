@@ -195,3 +195,26 @@ Two creative-quality defects were found in the previous release by frame-by-fram
 - In the production studio (Chrome), Volt Drop 9:16 8 s batch of 3 finished in **7.6 s**; each card reported 4.3–4.4 MB H.264 MP4 with AAC music bed. Tree Ranger was approved and published → `https://catalog-to-reels.vercel.app/api/public/render/9ac4e419ff46f27822729621e7a4f608e2fbd3abbf0392add699bad3d14d50b7`.
 - Unauthenticated CLI GET of the hosted URL: 200 `video/mp4`, 4,532,645 bytes, `Cache-Control: public, max-age=31536000, immutable`, CORS for the app origin. `ffprobe`: H.264 High `avc1`, 1080×1920, `yuv420p` tv range, **30/1 avg fps**, **240 frames**, video 8.000 s / 4.40 Mb/s; AAC-LC 48 kHz stereo 128.6 kb/s, 8.000 s; container 8.000 s / 4.53 Mb/s. `ffmpeg volumedetect`: mean −17.3 dB, max −2.5 dB (real music bed present). Frames at 0.5/2.24/4.2/6.1/6.3/7.3 s confirmed clean push transitions, persistent chrome and intact CTA.
 - Step 4 showed 2 approved, 2 hosted, 1 feed-ready (newest approved render per SKU enters the feed). Downloaded `meta-catalog-video-feed-beardbrand.csv` (551 bytes) has the Tree Ranger row with `video[0].url` set to the new `9ac4e419…` URL.
+
+## Square 1:1 DPA format + price-row alignment fix · December 28, 2026
+
+**Why:** Hunch's public sample DPAs are square (600×600) product-led creatives. We offered only 9:16 and 4:5, and frame-by-frame review of the new format exposed a price-row bug.
+
+**Changes (`frontend/src/lib/renderer.ts`, `templates.ts`, `Studio.tsx`, `Landing.tsx`, `RenderStage.tsx`)**
+
+- Added `1:1` → 1080×1080 "Square DPA" as a third delivery format alongside 9:16 and 4:5. Square reels use a horizontal product-left / copy-right composition in a 462 px product card so square catalog photos are never cropped; fullbleed templates (Volt Drop, Midnight) fill the canvas with the square photo and reflow hook, hero, price and CTA vertically for the shorter frame.
+- **Fixed a transform-origin bug in `drawPriceRow`** that translated every price row right by its own start x (square hero prices landed off-canvas entirely; left-aligned 9:16/4:5 prices sat 84 px right of the headline). The scale-in pivot now subtracts the full pivot `(startX + total/2, baseline - size·0.36)`, so prices land flush with the title and animate around their own center.
+- Benefit pills and dot lines now truncate at word boundaries with an ellipsis (`fitLabelWithEllipsis`, e.g. "Thoughtfully made…") instead of slicing mid-word.
+- Updated landing hero metrics, feature copy, comparison row and render FAQ to include 1080×1080 1:1 square DPAs; render-stage notes now describe offline encoding instead of real-time recording.
+
+**Local verification**
+
+- `npx tsc -p frontend/tsconfig.json --noEmit` clean; `npm test` 27/27; production build `index-CZIZVq11.js` (379.63 kB, 117.24 kB gzip) + `mp4-muxer-DfemXBDT.js` + CSS 62.91 kB.
+- Chrome (Vite dev): 1:1 8 s batches of 3 — Volt Drop 13.9 s, Editorial 14.7 s, Midnight 16.2 s. `ffprobe`: H.264 High 1080×1080 `yuv420p` tv range, 30/1 fps, 240 frames, 8.000 s, 2.72–3.73 Mb/s, AAC-LC 48 kHz stereo 8.000 s, 2.85–3.87 MB.
+- Frames inspected for all three presets: no crop on square product photos, price row aligned with the title, single SAVE badge, clean push transitions and persistent brand chrome. 9:16 Volt Drop re-render confirmed the price row now starts at the same 84 px left margin as the headline.
+
+**Production verification**
+
+- Vercel production deployment `https://catalog-to-reels-3ghn66why-santhosh1.vercel.app` aliased to `https://catalog-to-reels.vercel.app`; served bundle `index-CZIZVq11.js`; `/api/health` 200. Landing page audit: 0 console errors, 0 broken images.
+- In the production studio (Chrome), Editorial 1:1 8 s batch of 3 finished in **6.1 s**, each 1080×1080, 3.3–3.4 MB H.264 MP4 + AAC music bed. Bold Fortune was approved and published → `https://catalog-to-reels.vercel.app/api/public/render/b0e8ce27c2aac79b4ec4f81dfd0b454bbf36f3f128f651b678a0fc632d34fc74`.
+- Unauthenticated CLI GET: 200 `video/mp4`, 3,582,834 bytes, `Cache-Control: public, max-age=31536000, immutable`. `ffprobe`: H.264 High, 1080×1080, `yuv420p` tv range, **30/1 fps**, **240 frames**, video 8.000 s / 3.45 Mb/s; AAC-LC 48 kHz stereo 8.000 s; `volumedetect` mean −19.3 dB / max −4.2 dB. Production frame at 5.2 s shows the square card layout, "NEW ARRIVAL" badge, title and `$119.85 $141 SAVE 15%` price row flush with the title.

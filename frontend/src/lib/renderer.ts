@@ -209,6 +209,8 @@ type SceneContext = {
   ctx: CanvasRenderingContext2D; w: number; h: number; unit: number;
   product: Product; config: TemplateConfig; assets: TemplateAssets;
   scene: SceneName; p: number; tSec: number; sceneSec: number;
+  /** False while scenes are painted into transition buffers; chrome is drawn once per frame. */
+  chrome?: boolean;
 };
 
 const SCENE_WINDOWS: { name: SceneName; start: number; end: number }[] = [
@@ -216,21 +218,35 @@ const SCENE_WINDOWS: { name: SceneName; start: number; end: number }[] = [
   { name: 'hero', start: 0.26, end: 0.78 },
   { name: 'cta', start: 0.74, end: 1 },
 ];
-const CROSSFADE = 0.06;
 
-function sceneWeights(progress: number): { name: SceneName; weight: number; local: number }[] {
-  const result: { name: SceneName; weight: number; local: number }[] = [];
-  for (const scene of SCENE_WINDOWS) {
-    const fadeIn = scene.start === 0 ? 1 : clamp01((progress - scene.start) / CROSSFADE);
-    const fadeOut = scene.end >= 1 ? 1 : clamp01((scene.end - progress) / CROSSFADE);
-    const weight = Math.min(fadeIn, fadeOut);
-    if (weight > 0) {
-      const local = clamp01((progress - scene.start) / (scene.end - scene.start));
-      result.push({ name: scene.name, weight, local });
+type SceneState = {
+  primary: { name: SceneName; local: number };
+  incoming?: { name: SceneName; local: number };
+  /** 0 → 1 push progress while two scenes overlap. */
+  transition: number;
+};
+
+function localProgress(window: { start: number; end: number }, progress: number): number {
+  return clamp01((progress - window.start) / (window.end - window.start));
+}
+
+// The windows overlap by 0.04 of the timeline. Inside an overlap the outgoing scene is pushed
+// up by the incoming scene (a hard motion cut, never a ghosted dissolve of two layouts).
+function sceneState(progress: number): SceneState {
+  for (let i = 0; i < SCENE_WINDOWS.length - 1; i++) {
+    const outgoing = SCENE_WINDOWS[i];
+    const incoming = SCENE_WINDOWS[i + 1];
+    const spanStart = incoming.start, spanEnd = outgoing.end;
+    if (progress >= spanStart && progress < spanEnd) {
+      return {
+        primary: { name: outgoing.name, local: localProgress(outgoing, progress) },
+        incoming: { name: incoming.name, local: localProgress(incoming, progress) },
+        transition: clamp01((progress - spanStart) / (spanEnd - spanStart)),
+      };
     }
   }
-  const total = result.reduce((sum, entry) => sum + entry.weight, 0) || 1;
-  return result.map(entry => ({ ...entry, weight: entry.weight / total }));
+  const active = SCENE_WINDOWS.find(window => progress >= window.start && progress < window.end) ?? SCENE_WINDOWS[SCENE_WINDOWS.length - 1];
+  return { primary: { name: active.name, local: localProgress(active, progress) }, transition: 0 };
 }
 
 function focusYFor(product: Product): number {
@@ -340,6 +356,7 @@ function fullbleedScrim(c: SceneContext, strength = 1) {
 }
 
 function drawBrandChip(c: SceneContext, dark = false) {
+  if (c.chrome === false) return;
   const { ctx, config, unit, assets } = c;
   const color = dark ? config.ink : config.ink;
   ctx.save();
@@ -349,14 +366,21 @@ function drawBrandChip(c: SceneContext, dark = false) {
     roundedRect(ctx, 84 * unit, 96 * unit, w + 32 * unit, h + 24 * unit, 18 * unit); ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fill();
     ctx.drawImage(assets.logo, 100 * unit, 108 * unit, w, h);
   } else {
+    const label = (config.brandName || 'Your Brand').toUpperCase();
+    setFont(ctx, FONT_DISPLAY, 800, unit * 30);
+    const textW = measureTracked(ctx, label, 4 * unit);
+    // Translucent screen-matched pill keeps the chip legible while scenes slide beneath it.
+    roundedRect(ctx, 74 * unit, 90 * unit, textW + 72 * unit, 56 * unit, 28 * unit);
+    ctx.fillStyle = rgba(config.background, 0.78); ctx.fill();
     ctx.fillStyle = config.accent; ctx.beginPath(); ctx.arc(96 * unit, 118 * unit, 9 * unit, 0, Math.PI * 2); ctx.fill();
-    setFont(ctx, FONT_DISPLAY, 800, unit * 30); ctx.fillStyle = color; ctx.textBaseline = 'middle';
-    fillTracked(ctx, (config.brandName || 'Your Brand').toUpperCase(), 120 * unit, 118 * unit, 4 * unit, 'left');
+    ctx.fillStyle = color; ctx.textBaseline = 'middle';
+    fillTracked(ctx, label, 120 * unit, 118 * unit, 4 * unit, 'left');
   }
   ctx.restore();
 }
 
 function drawSceneCounter(c: SceneContext, index: number, color?: string) {
+  if (c.chrome === false) return;
   const { ctx, unit, config } = c;
   ctx.save(); ctx.fillStyle = color || rgba(config.ink, 0.72); ctx.textBaseline = 'middle';
   setFont(ctx, FONT_BODY, 700, unit * 24);
@@ -365,6 +389,7 @@ function drawSceneCounter(c: SceneContext, index: number, color?: string) {
 }
 
 function drawFooterMeta(c: SceneContext, label: string, opts: { color?: string; y?: number; align?: CanvasTextAlign; x?: number } = {}) {
+  if (c.chrome === false) return;
   const { ctx, unit, config } = c;
   ctx.save(); ctx.fillStyle = opts.color || rgba(config.ink, 0.7); ctx.textBaseline = 'middle';
   setFont(ctx, FONT_BODY, 600, unit * 24);
@@ -409,7 +434,7 @@ function drawBenefitPill(c: SceneContext, text: string, x: number, y: number, op
   ctx.restore();
 }
 
-function drawPriceRow(c: SceneContext, x: number, baseline: number, opts: { align?: 'left' | 'center'; size?: number; scale?: number } = {}) {
+function drawPriceRow(c: SceneContext, x: number, baseline: number, opts: { align?: 'left' | 'center'; size?: number; scale?: number; showSavePill?: boolean } = {}) {
   const { ctx, config, product, unit } = c;
   let size = opts.size ?? unit * 124;
   const scale = clamp01(opts.scale ?? 1); if (scale <= 0.01) return;
@@ -417,7 +442,7 @@ function drawPriceRow(c: SceneContext, x: number, baseline: number, opts: { alig
   const priceText = formatMoney(product.price, product.currency, { cents });
   const compare = product.compareAtPrice && product.compareAtPrice > product.price ? product.compareAtPrice : null;
   const compareText = compare ? formatMoney(compare, product.currency, { cents: !Number.isInteger(compare) }) : '';
-  const pct = discountPercent(product);
+  const pct = opts.showSavePill === false ? 0 : discountPercent(product);
   const maxWidth = (c.w - 168 * unit) * (opts.align === 'center' ? 0.86 : 1);
   const metrics = (s: number) => {
     setFont(ctx, FONT_DISPLAY, 900, s);
@@ -491,7 +516,7 @@ function drawHookScene(c: SceneContext) {
       maxWidth: w - 168 * unit, maxLines: 4, lineHeight: serif ? 0.9 : 0.94, uppercase, letterSpacing: serif ? 0 : -fits.size * 0.028,
     }, { progress: headlineIn, stagger: 0.12, rise: fits.size * 0.5, mode: 'mask' });
     drawBenefitPill(c, config.benefitLine, 84 * unit, Math.min(h - 230 * unit, end + unit * 34), { scale: easeOutCubic(clamp01((p * sceneSec - 0.35) / 0.5)) });
-    drawFooterMeta(c, product.title, { x: w - 84 * unit, align: 'right' });
+    drawFooterMetaForScene(c);
   } else {
     const textTop = box.y + box.h + (h < 1500 ? unit * 96 : unit * 128);
     const maxSize = (serif ? 148 : 122) * unit * (h < 1500 ? 0.74 : 1);
@@ -503,8 +528,36 @@ function drawHookScene(c: SceneContext) {
       letterSpacing: serif ? 0 : -fits.size * 0.022,
     }, { progress: headlineIn, stagger: 0.11, rise: fits.size * 0.45, mode: 'mask' });
     drawBenefitPill(c, config.benefitLine, 84 * unit, Math.min(h - unit * 196, end + unit * 36), { scale: easeOutCubic(clamp01((p * sceneSec - 0.3) / 0.5)) });
-    drawFooterMeta(c, product.title, { x: w - 84 * unit, align: 'right' });
+    drawFooterMetaForScene(c);
   }
+}
+
+function footerMetaForScene(c: SceneContext): { label: string; x: number; y?: number; align?: CanvasTextAlign }[] {
+  const { w, h, unit, config, product, scene } = c;
+  const full = PRESET_BY_ID[config.preset].imageStyle === 'fullbleed';
+  if (scene === 'hook') {
+    return product.title.trim() ? [{ label: product.title, x: w - 84 * unit, align: 'right' }] : [];
+  }
+  if (scene === 'hero') {
+    if (full) {
+      const items: { label: string; x: number; y?: number; align?: CanvasTextAlign }[] = [];
+      const vendor = product.vendor || config.brandName;
+      if (vendor) items.push({ label: vendor, x: 84 * unit, y: h - 84 * unit });
+      if (product.storeUrl) items.push({ label: safeHost(product.storeUrl), x: w - 84 * unit, y: h - 84 * unit, align: 'right' });
+      return items;
+    }
+    const host = product.storeUrl ? safeHost(product.storeUrl) : '';
+    const brandKey = (config.brandName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const vendor = product.vendor && product.vendor.toLowerCase().replace(/[^a-z0-9]/g, '') !== brandKey ? product.vendor : '';
+    const label = [vendor, host].filter(Boolean).join(' · ') || config.brandName;
+    return label ? [{ label, x: 84 * unit, y: h - 84 * unit }] : [];
+  }
+  if (full) return [{ label: storeHost(product, config.brandName), x: w / 2, y: h - 84 * unit, align: 'center' }];
+  return [{ label: `${formatMoney(product.price, product.currency, { cents: !Number.isInteger(product.price) })} · ${storeHost(product, config.brandName)}`, x: w / 2, y: h - 76 * unit, align: 'center' }];
+}
+
+function drawFooterMetaForScene(c: SceneContext) {
+  for (const item of footerMetaForScene(c)) drawFooterMeta(c, item.label, { x: item.x, y: item.y, align: item.align });
 }
 
 function configHeadlineFont(c: SceneContext): string {
@@ -528,6 +581,8 @@ function drawHeroScene(c: SceneContext) {
 
   const badge = badgeFor(c);
   const badgeScale = easeOutBack(clamp01((t - 0.12) / 0.45));
+  const pct = discountPercent(product);
+  const badgeShowsDiscount = Boolean(badge && pct && badge.text === `SAVE ${pct}%`);
   if (badge) {
     if (full) drawBadge(ctx, badge.text, w - 150 * unit, h * (compact ? 0.5 : 0.56), { bg: badge.bg, ink: badge.ink, size: unit * 46, scale: badgeScale, rotate: 0.07, align: 'right' });
     else drawBadge(ctx, badge.text, box.x + box.w - 46 * unit, box.y + 86 * unit, { bg: badge.bg, ink: badge.ink, size: unit * 44, scale: badgeScale, rotate: 0.05, align: 'right' });
@@ -543,11 +598,10 @@ function drawHeroScene(c: SceneContext) {
       font: serif, size: fits.size, weight: serif ? 400 : 850, color: config.ink,
       maxWidth: w - 168 * unit, maxLines: 3, lineHeight: serif ? 0.93 : 0.98, letterSpacing: serif ? 0 : -fits.size * 0.015,
     }, { progress: clamp01((t - 0.05) / 0.5), stagger: 0.1, rise: fits.size * 0.35 });
-    drawPriceRow(c, 84 * unit, priceBase, { scale: priceScale, size: unit * (compact ? 106 : 128) });
+    drawPriceRow(c, 84 * unit, priceBase, { scale: priceScale, size: unit * (compact ? 106 : 128), showSavePill: !badgeShowsDiscount });
     const benefitY = h - unit * 178;
     drawBenefitDotLine(c, config.benefitLine, 84 * unit, benefitY, easeOutCubic(clamp01((t - 0.4) / 0.5)));
-    drawFooterMeta(c, product.vendor || config.brandName, { x: 84 * unit, y: h - 84 * unit });
-    if (product.storeUrl) drawFooterMeta(c, safeHost(product.storeUrl), { x: w - 84 * unit, y: h - 84 * unit, align: 'right' });
+    drawFooterMetaForScene(c);
   } else {
     const titleTop = box.y + box.h + (compact ? unit * 88 : unit * 116);
     const priceBase = h - unit * (compact ? 238 : 292);
@@ -557,12 +611,9 @@ function drawHeroScene(c: SceneContext) {
       font: serif, size: fits.size, weight: serif ? 400 : 850, color: config.ink,
       maxWidth: w - 168 * unit, maxLines: 2, lineHeight: serif ? 0.93 : 0.98, letterSpacing: serif ? 0 : -fits.size * 0.015,
     }, { progress: clamp01((t - 0.05) / 0.5), stagger: 0.1, rise: fits.size * 0.35 });
-    drawPriceRow(c, 84 * unit, priceBase, { scale: priceScale, size: unit * (compact ? 92 : 116) });
+    drawPriceRow(c, 84 * unit, priceBase, { scale: priceScale, size: unit * (compact ? 92 : 116), showSavePill: !badgeShowsDiscount });
     if (!compact) drawBenefitDotLine(c, config.benefitLine, 84 * unit, h - unit * 162, easeOutCubic(clamp01((t - 0.4) / 0.5)));
-    const host = product.storeUrl ? safeHost(product.storeUrl) : '';
-    const brandKey = (config.brandName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const vendor = product.vendor && product.vendor.toLowerCase().replace(/[^a-z0-9]/g, '') !== brandKey ? product.vendor : '';
-    drawFooterMeta(c, [vendor, host].filter(Boolean).join(' · ') || config.brandName, { x: 84 * unit, y: h - 84 * unit });
+    drawFooterMetaForScene(c);
   }
 }
 
@@ -677,7 +728,7 @@ function drawCtaScene(c: SceneContext) {
       ctx.restore();
     }
     drawBenefitDotLineCentered(c, config.benefitLine, h - unit * 168, clamp01((t - 0.45) / 0.4));
-    drawFooterMeta(c, storeHost(product, config.brandName), { x: w / 2, y: h - unit * 84, align: 'center' });
+    drawFooterMetaForScene(c);
   } else {
     const top = box.y + box.h + (compact ? unit * 84 : unit * 112);
     const maxSize = (serif ? 166 : 140) * unit * (compact ? 0.66 : 1);
@@ -689,7 +740,7 @@ function drawCtaScene(c: SceneContext) {
     }, { progress: clamp01(t / 0.4), stagger: 0.11, rise: fits.size * 0.4, mode: 'mask' });
     const buttonY = Math.min(h - unit * (compact ? 208 : 236), end + unit * (compact ? 88 : 108));
     drawCtaButton(c, w / 2, buttonY, buttonIn);
-    drawFooterMeta(c, `${formatMoney(product.price, product.currency, { cents: !Number.isInteger(product.price) })} · ${storeHost(product, config.brandName)}`, { x: w / 2, y: h - unit * 76, align: 'center' });
+    drawFooterMetaForScene(c);
   }
 }
 
@@ -710,13 +761,13 @@ function drawBenefitDotLineCentered(c: SceneContext, text: string, y: number, pr
   ctx.restore();
 }
 
-function paintScene(ctx: CanvasRenderingContext2D, size: FrameSize, product: Product, config: TemplateConfig, assets: TemplateAssets, scene: SceneName, local: number, duration: number) {
+function paintScene(ctx: CanvasRenderingContext2D, size: FrameSize, product: Product, config: TemplateConfig, assets: TemplateAssets, scene: SceneName, local: number, duration: number, chrome = true, offsetY = 0) {
   const { width: w, height: h } = size;
   const window = SCENE_WINDOWS.find(entry => entry.name === scene)!;
   const sceneSec = (window.end - window.start) * duration;
-  const context: SceneContext = { ctx, w, h, unit: w / 1080, product, config, assets, scene, p: local, sceneSec, tSec: local * sceneSec };
+  const context: SceneContext = { ctx, w, h, unit: w / 1080, product, config, assets, scene, p: local, sceneSec, tSec: local * sceneSec, chrome };
   ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, offsetY);
   ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.letterSpacing = '0px';
   if (scene === 'hook') drawHookScene(context);
@@ -725,14 +776,27 @@ function paintScene(ctx: CanvasRenderingContext2D, size: FrameSize, product: Pro
   ctx.restore();
 }
 
-let scratchCanvas: HTMLCanvasElement | null = null;
-function getScratch(size: FrameSize): CanvasRenderingContext2D {
-  if (!scratchCanvas) scratchCanvas = document.createElement('canvas');
-  if (scratchCanvas.width !== size.width) scratchCanvas.width = size.width;
-  if (scratchCanvas.height !== size.height) scratchCanvas.height = size.height;
-  const ctx = scratchCanvas.getContext('2d')!;
-  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, size.width, size.height);
-  return ctx;
+// Persistent overlay (brand chip, scene counter, footer meta) drawn once per frame so scene
+// transitions never double-expose or collide two scenes' chrome. The brand chip stays anchored
+// for the whole reel; the counter and footer labels fade around the scene swap.
+function drawFrameChrome(ctx: CanvasRenderingContext2D, size: FrameSize, product: Product, config: TemplateConfig, assets: TemplateAssets, scene: SceneName, metaAlpha: number) {
+  const { width: w, height: h } = size;
+  const context: SceneContext = { ctx, w, h, unit: w / 1080, product, config, assets, scene, p: 0, sceneSec: 1, tSec: 0, chrome: true };
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.letterSpacing = '0px';
+  drawBrandChip(context);
+  const meta = clamp01(metaAlpha);
+  if (meta > 0.001) {
+    ctx.save();
+    ctx.globalAlpha = meta;
+    drawSceneCounter(context, scene === 'hook' ? 1 : scene === 'hero' ? 2 : 3);
+    drawFooterMetaForScene(context);
+    ctx.restore();
+  }
+  ctx.restore();
 }
 
 // Draws one complete frame of the reel. Time is in seconds from 0..duration.
@@ -742,16 +806,22 @@ export function drawFrame(ctx: CanvasRenderingContext2D, size: FrameSize, produc
   if (size.width !== ctx.canvas.width || size.height !== ctx.canvas.height) { ctx.canvas.width = size.width; ctx.canvas.height = size.height; }
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = config.background; ctx.fillRect(0, 0, size.width, size.height);
-  const weights = sceneWeights(progress);
-  if (!weights.length) { paintScene(ctx, size, product, config, assets, 'hook', 0, duration); return; }
-  const ordered = [...weights].sort((a, b) => b.weight - a.weight);
-  const primary = ordered[0];
-  paintScene(ctx, size, product, config, assets, primary.name, primary.local, duration);
-  for (const entry of ordered.slice(1)) {
-    if (entry.weight <= 0.001) continue;
-    const scratch = getScratch(size);
-    paintScene(scratch, size, product, config, assets, entry.name, entry.local, duration);
-    ctx.save(); ctx.globalAlpha = entry.weight; ctx.drawImage(scratch.canvas, 0, 0); ctx.restore();
+  const state = sceneState(progress);
+  if (!state.incoming) {
+    paintScene(ctx, size, product, config, assets, state.primary.name, state.primary.local, duration, false);
+    drawFrameChrome(ctx, size, product, config, assets, state.primary.name, 1);
+  } else {
+    // Push transition: the outgoing scene slides up while the incoming scene rises from below.
+    const eased = easeInOut(state.transition);
+    const shift = size.height * eased;
+    paintScene(ctx, size, product, config, assets, state.primary.name, state.primary.local, duration, false, -shift);
+    paintScene(ctx, size, product, config, assets, state.incoming.name, state.incoming.local, duration, false, size.height - shift);
+    const active = state.transition >= 0.5 ? state.incoming.name : state.primary.name;
+    // Counter + footer fade out before the swap and fade back in after it; the brand chip stays anchored.
+    const metaAlpha = state.transition < 0.5
+      ? clamp01(1 - state.transition / 0.42)
+      : clamp01((state.transition - 0.58) / 0.42);
+    drawFrameChrome(ctx, size, product, config, assets, active, metaAlpha);
   }
   ctx.globalAlpha = 1;
 }

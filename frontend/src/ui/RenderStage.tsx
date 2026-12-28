@@ -59,7 +59,7 @@ export default function RenderStage(props: Props) {
             {busy ? <Loader2 size={22} className="spin" /> : errorCount ? <AlertTriangle size={22} /> : <Check size={22} />}
             <div>
               <strong>{busy ? `Rendering ${targets.length} reel${targets.length === 1 ? '' : 's'} in parallel` : allSettled ? `Batch finished in ${overallElapsed.toFixed(1)}s` : 'Batch ready to review'}</strong>
-              <span>{busy ? `${overallElapsed.toFixed(1)}s elapsed · keep this tab visible so Chrome records every frame` : `${doneCount} of ${targets.length} rendered${errorCount ? ` · ${errorCount} failed` : ''} · ${formatDurationLabel(config.duration)} each · ${PRESET_BY_ID[config.preset].name} template`}</span>
+              <span>{busy ? `${overallElapsed.toFixed(1)}s elapsed · encoding 30 fps H.264 + AAC on this device · keep this tab open` : `${doneCount} of ${targets.length} rendered${errorCount ? ` · ${errorCount} failed` : ''} · ${formatDurationLabel(config.duration)} each · ${PRESET_BY_ID[config.preset].name} template`}</span>
             </div>
           </div>
           <div className="render-summary-actions">{renderActions}</div>
@@ -91,7 +91,7 @@ export default function RenderStage(props: Props) {
                     aria-label={`${product.title} live render preview`}
                   />
                   <div className="job-overlay">
-                    {job.status === 'rendering' && <span className="job-live"><span className="live-dot" /> REC {job.elapsed.toFixed(1)}s</span>}
+                    {job.status === 'rendering' && <span className="job-live"><span className="live-dot" /> ENCODING {job.elapsed.toFixed(1)}s</span>}
                     {job.status === 'queued' && <span className="job-state"><Loader2 size={16} className="spin" /> Queued…</span>}
                     {job.status === 'done' && <span className="job-state done"><Check size={16} /> Recorded</span>}
                     {job.status === 'error' && <span className="job-state fail"><AlertTriangle size={16} /> Render failed</span>}

@@ -44,7 +44,7 @@ const ARRANGEMENTS: Record<PresetMeta['audioStyle'], Arrangement> = {
 
 const midiToHz = (note: number) => 440 * Math.pow(2, (note - 69) / 12);
 
-function noiseBuffer(ctx: AudioContext): AudioBuffer {
+function noiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   const length = Math.floor(ctx.sampleRate * 0.4);
   const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
   const data = buffer.getChannelData(0);
@@ -53,14 +53,14 @@ function noiseBuffer(ctx: AudioContext): AudioBuffer {
   return buffer;
 }
 
-function playKick(ctx: AudioContext, out: AudioNode, t: number, gain: number) {
+function playKick(ctx: BaseAudioContext, out: AudioNode, t: number, gain: number) {
   const osc = ctx.createOscillator(); const env = ctx.createGain();
   osc.type = 'sine'; osc.frequency.setValueAtTime(150, t); osc.frequency.exponentialRampToValueAtTime(46, t + 0.14);
   env.gain.setValueAtTime(0.0001, t); env.gain.exponentialRampToValueAtTime(gain, t + 0.005); env.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
   osc.connect(env); env.connect(out); osc.start(t); osc.stop(t + 0.28);
 }
 
-function playNoise(ctx: AudioContext, out: AudioNode, buffer: AudioBuffer, t: number, gain: number, decay: number, filterType: BiquadFilterType, frequency: number) {
+function playNoise(ctx: BaseAudioContext, out: AudioNode, buffer: AudioBuffer, t: number, gain: number, decay: number, filterType: BiquadFilterType, frequency: number) {
   const source = ctx.createBufferSource(); source.buffer = buffer;
   const filter = ctx.createBiquadFilter(); filter.type = filterType; filter.frequency.value = frequency; filter.Q.value = 0.9;
   const env = ctx.createGain();
@@ -68,7 +68,7 @@ function playNoise(ctx: AudioContext, out: AudioNode, buffer: AudioBuffer, t: nu
   source.connect(filter); filter.connect(env); env.connect(out); source.start(t); source.stop(t + decay + 0.02);
 }
 
-function playBass(ctx: AudioContext, out: AudioNode, t: number, note: number, dur: number, gain: number, type: OscillatorType, cutoff: number) {
+function playBass(ctx: BaseAudioContext, out: AudioNode, t: number, note: number, dur: number, gain: number, type: OscillatorType, cutoff: number) {
   const osc = ctx.createOscillator(); osc.type = type; osc.frequency.value = midiToHz(note);
   const sub = ctx.createOscillator(); sub.type = 'sine'; sub.frequency.value = midiToHz(note - 12);
   const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = cutoff; filter.Q.value = 1.4;
@@ -80,7 +80,7 @@ function playBass(ctx: AudioContext, out: AudioNode, t: number, note: number, du
   osc.start(t); sub.start(t); osc.stop(t + dur + 0.05); sub.stop(t + dur + 0.05);
 }
 
-function playPluck(ctx: AudioContext, out: AudioNode, t: number, note: number, decay: number, gain: number, type: OscillatorType) {
+function playPluck(ctx: BaseAudioContext, out: AudioNode, t: number, note: number, decay: number, gain: number, type: OscillatorType) {
   const osc = ctx.createOscillator(); osc.type = type; osc.frequency.value = midiToHz(note);
   const shimmer = ctx.createOscillator(); shimmer.type = 'sine'; shimmer.frequency.value = midiToHz(note + 12);
   const shimmerGain = ctx.createGain(); shimmerGain.gain.value = 0.32;
@@ -90,7 +90,7 @@ function playPluck(ctx: AudioContext, out: AudioNode, t: number, note: number, d
   osc.start(t); shimmer.start(t); osc.stop(t + decay + 0.04); shimmer.stop(t + decay + 0.04);
 }
 
-function playPad(ctx: AudioContext, out: AudioNode, t: number, notes: number[], dur: number, gain: number, type: OscillatorType) {
+function playPad(ctx: BaseAudioContext, out: AudioNode, t: number, notes: number[], dur: number, gain: number, type: OscillatorType) {
   const env = ctx.createGain();
   env.gain.setValueAtTime(0.0001, t); env.gain.linearRampToValueAtTime(gain, t + dur * 0.3); env.gain.setValueAtTime(gain, t + dur * 0.68); env.gain.linearRampToValueAtTime(0.0001, t + dur);
   const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 900;
@@ -104,7 +104,7 @@ function playPad(ctx: AudioContext, out: AudioNode, t: number, notes: number[], 
 }
 
 // Schedules a full arrangement on the given AudioContext and returns a handle that can be faded out.
-export function scheduleMusicBed(ctx: AudioContext, destination: AudioNode, style: PresetMeta['audioStyle'], bpm: number, duration: number): { stop: () => void } {
+export function scheduleMusicBed(ctx: BaseAudioContext, destination: AudioNode, style: PresetMeta['audioStyle'], bpm: number, duration: number): { stop: () => void } {
   const arrangement = ARRANGEMENTS[style] ?? ARRANGEMENTS.pulse;
   const master = ctx.createGain();
   const compressor = ctx.createDynamicsCompressor();
@@ -141,4 +141,13 @@ export function scheduleMusicBed(ctx: AudioContext, destination: AudioNode, styl
     }
   }
   return { stop: () => { try { const now = ctx.currentTime; master.gain.cancelScheduledValues(now); master.gain.setTargetAtTime(0.0001, now, 0.04); } catch { /* ignore */ } } };
+}
+
+// Renders the same arrangement offline into a PCM buffer for deterministic, faster-than-realtime encoding.
+export async function renderMusicBed(style: PresetMeta['audioStyle'], bpm: number, duration: number, sampleRate = 48000): Promise<AudioBuffer | null> {
+  if (typeof OfflineAudioContext === 'undefined') return null;
+  const length = Math.max(1, Math.ceil(sampleRate * duration));
+  const ctx = new OfflineAudioContext(2, length, sampleRate);
+  scheduleMusicBed(ctx, ctx.destination, style, bpm, duration);
+  return await ctx.startRendering();
 }

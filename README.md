@@ -15,6 +15,8 @@ Open `/` for the public landing page and **Open the Instant Studio** (`#/studio`
 
 **Public backend routes (no cookies, per-IP throttled, SSRF-guarded, size-capped):** `POST /api/leads`, `POST /api/public/catalog/import-url`, `GET /api/public/image`, `POST /api/public/renders`, `GET /api/public/render/:token`. Data lives in the `leads` and `public_renders` tables. `GET /api/health` reports a `capabilities` block including `publicStudio`.
 
+**Live:** this release is deployed at `https://catalog-to-reels.vercel.app/` with the public API on Render (`release: 2026-12-27-public-studio`, Supabase Storage enabled for hosted renders). Verified in production on December 28, 2026: 24-product live Shopify import, image proxy, browser-rendered 1080×1920 H.264/AAC reels, published public MP4 (ffprobe-checked), Meta feed CSV containing the real catalog row, and an audit lead stored with a `GR-` reference. See [production verification](docs/production-release.md#instant-studio-production-verification--december-28-2026).
+
 For the benchmark and remaining gaps, see [the Hunch gap analysis](docs/hunch-gap-analysis.md). Release steps and the production verification checklist are in [the production release guide](docs/production-release.md); the measured outcomes are in [Impact/2026-12-27-instant-studio-public-launch.md](Impact/2026-12-27-instant-studio-public-launch.md).
 
 To run the studio locally against a development API (from the repo root, in two terminals):

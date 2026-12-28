@@ -28,9 +28,22 @@ The previous public site was an illustrative walkthrough behind a closed sign-up
 - **Lead capture**: API up → `POST /api/leads` 200, reference `GR-B7BA8A`; API stopped → queued locally under `catalog-reels:lead-queue` with reference `LOCAL-63DGRM`, success screen confirms the queue.
 - **Visual checks**: landing and studio screenshots reviewed at 1200×850 (hero, studio steps 1/3/4, audit modal, offline success).
 
+## Production verification (December 28, 2026)
+
+Deployed and verified end to end through `https://catalog-to-reels.vercel.app`:
+
+- **Render:** the service had Auto-Deploy Off and was still on `fb650a9` after the first push. Manual dashboard deploy of `9dde435` succeeded (deployment `dep-dcoso659fdbs739s406g`, 1m 19s); Auto-Deploy was switched to On Commit, and the next push (`cc6b3d6`) auto-deployed in 44.7s.
+- **Health via Vercel proxy:** 200, `release: 2026-12-27-public-studio`, `capabilities.publicStudio/publicRenderHosting/publicCatalogImport/publicImageProxy/leads/mediaStorage` all `true`.
+- **Frontend:** Vercel production deployment `https://catalog-to-reels-ot0cc674i-santhosh1.vercel.app` aliased to the production domain (bundle `index-ot7Ttz4M.js`); landing page 0 console errors, 0 broken images.
+- **Catalog URL import:** `POST /api/public/catalog/import-url` for `https://www.beardbrand.com` returned 24 products, 0 skipped; UI imported all 24 with proxied images. Image proxy returned 200 `image/avif` (53,047 bytes) with cross-origin resource policy.
+- **Real render + publish in production:** 3 reels recorded at 1080×1920 (~8.1 s, 2.9–3.0 MB, H.264/AAC). One was approved and published to `https://catalog-to-reels.vercel.app/api/public/render/b47698cc…05bf`; unauthenticated GET returned 200 `video/mp4`, 3,075,914 bytes, immutable cache. `ffprobe`: H.264 Baseline 1080×1920 `yuv420p` 30/1 fps, 8.136 s, ≈3.02 Mb/s; AAC-LC 48 kHz stereo.
+- **Meta feed CSV:** step 4 showed 1 approved, 1 hosted, 1 feed-ready; the downloaded CSV contains the real Tree Ranger bundle row (id `15302890226034`, price `109.65 USD`, Shopify CDN `image_link`, live `video[0].url`).
+- **Lead capture:** production audit form returned `GR-330082` (self-test lead `santhosh+prodselftest@catalog-to-reels.test`, 8 SKUs, 4 offers, ~8 s estimate) stored in the production `leads` table.
+- **Fix found during verification (`cc6b3d6`):** IndexedDB-restored renders now appear in the step-3 review list after a refresh (previously only in step 4), and the live job grid is hidden when no batch is running.
+
 ## Unresolved / next
 
-- **No real external customer lead acquired yet.** The only leads submitted so far are self-tests (`+selftest` addresses). The audit form is the conversion surface, not proof of demand.
-- Production deployment of this release and live verification against Render/Vercel are the immediate next steps (see `docs/production-release.md` checklist); no X posts until the live product meets the quality bar.
+- **No real external customer lead acquired yet.** All leads submitted so far are self-tests (`+selftest` / `+prodselftest` addresses). The audit form is the conversion surface, not proof of demand; real distribution/outreach is still required (X posting remains paused until quality parity is judged sufficient).
+- Remaining product gaps vs Hunch are tracked in `docs/hunch-gap-analysis.md`; the next optimization cycle should focus on creative variety/localization, an account-level analytics/attribution loop, and real lead outreach.
 - Residual Hunch gaps remain as listed in `docs/hunch-gap-analysis.md`: English-only procedural templates, no live paid-ad performance/attribution loop, real-time client encoding limited by tab visibility, no team roles/billing or bulk 100+ SKU queue.
 - Public-render durability depends on Render’s Supabase storage configuration; otherwise local disk on a sleeping free instance is best-effort.

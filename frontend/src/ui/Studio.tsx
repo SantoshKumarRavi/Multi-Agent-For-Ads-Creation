@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRight, Check, CheckCircle2, Clapperboard, FileUp, Link2, Loader2, Pause, Play,
+  AlertTriangle, ArrowRight, Check, CheckCircle2, Clapperboard, FileUp, Layers, Link2, Loader2, Pause, Play,
   RotateCcw, Sparkles, UploadCloud, Wand2, X,
 } from 'lucide-react';
 import {
-  buildCatalogAudit, demoCatalog, discountPercent, formatMoney, importCatalogFromUrl, parseCatalogCsv, proxiedImage,
+  buildCatalogAudit, demoCatalog, discountPercent, formatMoney, importCatalogFromUrl, MAX_BATCH_SKUS, parseCatalogCsv, proxiedImage, RENDER_CONCURRENCY,
   type CatalogSource, type CatalogState, type Product,
 } from '../lib/catalog';
 import {
@@ -68,7 +68,7 @@ export default function Studio({ onHome, onAudit }: Props) {
   const [catalog, setCatalog] = useState<CatalogState>(() => loadSavedCatalog());
   const [selectedIds, setSelectedIds] = useState<string[]>(() => {
     const cat = loadSavedCatalog();
-    const saved = loadSavedSelected().filter(id => cat.products.some(product => product.id === id && product.available)).slice(0, 3);
+    const saved = loadSavedSelected().filter(id => cat.products.some(product => product.id === id && product.available)).slice(0, MAX_BATCH_SKUS);
     return saved.length ? saved : cat.products.filter(product => product.available).slice(0, 3).map(product => product.id);
   });
   const [config, setConfig] = useState<TemplateConfig>(() => loadSavedTemplate());
@@ -107,7 +107,7 @@ export default function Studio({ onHome, onAudit }: Props) {
 
   const available = useMemo(() => catalog.products.filter(product => product.available), [catalog]);
   const selectedProducts = useMemo(() => selectedIds.map(id => catalog.products.find(product => product.id === id)).filter((product): product is Product => Boolean(product && product.available)), [catalog, selectedIds]);
-  const targets = useMemo(() => selectedProducts.slice(0, 3), [selectedProducts]);
+  const targets = useMemo(() => selectedProducts.slice(0, MAX_BATCH_SKUS), [selectedProducts]);
   const previewProduct = useMemo(() => catalog.products.find(product => product.id === previewProductId && product.available) || targets[0] || available[0] || catalog.products[0] || null, [catalog, previewProductId, targets, available]);
   const previewAssets = useTemplateAssets(previewProduct, config);
   const catalogProductIds = useMemo(() => new Set(catalog.products.map(product => product.id)), [catalog.products]);
@@ -164,7 +164,7 @@ export default function Studio({ onHome, onAudit }: Props) {
     setSelectNotice('');
     setSelectedIds(previous => {
       if (previous.includes(product.id)) { return previous.filter(id => id !== product.id); }
-      if (previous.length >= 3) { setSelectNotice('Up to 3 SKUs render per batch (in parallel). Deselect one before adding another.'); return previous; }
+      if (previous.length >= MAX_BATCH_SKUS) { setSelectNotice(`Up to ${MAX_BATCH_SKUS} SKUs render per batch (${RENDER_CONCURRENCY} encoded in parallel at a time). Deselect one before adding another.`); return previous; }
       return [...previous, product.id];
     });
   }, []);
@@ -173,6 +173,11 @@ export default function Studio({ onHome, onAudit }: Props) {
     const top = [...available].sort((a, b) => (discountPercent(b) ?? -1) - (discountPercent(a) ?? -1) || b.price - a.price).slice(0, 3).map(product => product.id);
     setSelectedIds(top); setSelectNotice(''); setPreviewProductId(top[0] || previewProductId);
   }, [available, previewProductId]);
+
+  const selectAllAvailable = useCallback(() => {
+    const top = [...available].sort((a, b) => (discountPercent(b) ?? -1) - (discountPercent(a) ?? -1) || b.price - a.price).slice(0, MAX_BATCH_SKUS).map(product => product.id);
+    setSelectedIds(top); setSelectNotice(''); setPreviewProductId(current => current || top[0] || '');
+  }, [available]);
 
   async function handleImportUrl(event: React.FormEvent) {
     event.preventDefault();
@@ -244,45 +249,51 @@ export default function Studio({ onHome, onAudit }: Props) {
       let assetsList: TemplateAssets[];
       try { assetsList = await Promise.all(list.map(product => loadTemplateAssets(product, snapshot, { preferLocal: true }))); }
       catch { assetsList = list.map(() => ({ image: null, logo: null, imageFailed: true })); }
-      await Promise.all(list.map(async (product, index) => {
-        const assets = assetsList[index]; const controller = controllers[index];
-        setJobs(previous => ({ ...previous, [product.id]: { status: 'rendering', elapsed: 0 } }));
-        let lastPush = 0; let lastMini = 0;
-        try {
-          const result = await recordProductVideo(product, snapshot, assets, {
-            signal: controller.signal,
-            onProgress: elapsed => {
-              const now = performance.now();
-              if (now - lastPush > 110) {
-                lastPush = now;
-                setJobs(previous => previous[product.id] ? { ...previous, [product.id]: { status: 'rendering', elapsed: Math.max(previous[product.id].elapsed, elapsed) } } : previous);
-              }
-              const canvas = miniCanvases.current[product.id];
-              if (canvas && now - lastMini > 70) {
-                lastMini = now;
-                const ctx = canvas.getContext('2d', { alpha: false });
-                if (ctx) drawFrame(ctx, { width: canvas.width, height: canvas.height }, product, snapshot, assets, Math.min(snapshot.duration, elapsed), snapshot.duration);
-              }
-            },
-          });
-          const record: RenderRecord = {
-            id: `${product.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, productId: product.id, title: product.title,
-            price: product.price, compareAtPrice: product.compareAtPrice, currency: product.currency,
-            imageUrl: product.imageUrl, imageLink: product.imageLink || product.imageUrl, storeUrl: product.storeUrl || '',
-            vendor: product.vendor || snapshot.brandName, duration: snapshot.duration, width: result.width, height: result.height,
-            mime: result.mime, extension: result.extension, bytes: result.bytes, hasAudio: result.hasAudio, poster: result.poster,
-            blob: result.blob, preset: snapshot.preset, presetName: PRESET_BY_ID[snapshot.preset].name,
-            createdAt: new Date().toISOString(), status: 'pending',
-          };
-          await saveRender(record);
-          setRenders(previous => [record, ...previous.filter(item => item.id !== record.id)]);
-          setSessionIds(previous => [...previous, record.id]);
-          setJobs(previous => ({ ...previous, [product.id]: { status: 'done', elapsed: snapshot.duration } }));
-        } catch (error) {
-          const aborted = controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError') || (error instanceof Error && /abort|cancel/i.test(error.message));
-          setJobs(previous => ({ ...previous, [product.id]: { status: aborted ? 'cancelled' : 'error', elapsed: previous[product.id]?.elapsed ?? 0, error: aborted ? undefined : (error instanceof Error ? error.message : 'Recording failed in this browser.') } }));
+      const worker = async () => {
+        while (nextIndex < list.length) {
+          const index = nextIndex++;
+          const product = list[index]; const assets = assetsList[index]; const controller = controllers[index];
+          setJobs(previous => ({ ...previous, [product.id]: { status: 'rendering', elapsed: 0 } }));
+          let lastPush = 0; let lastMini = 0;
+          try {
+            const result = await recordProductVideo(product, snapshot, assets, {
+              signal: controller.signal,
+              onProgress: elapsed => {
+                const now = performance.now();
+                if (now - lastPush > 110) {
+                  lastPush = now;
+                  setJobs(previous => previous[product.id] ? { ...previous, [product.id]: { status: 'rendering', elapsed: Math.max(previous[product.id].elapsed, elapsed) } } : previous);
+                }
+                const canvas = miniCanvases.current[product.id];
+                if (canvas && now - lastMini > 70) {
+                  lastMini = now;
+                  const ctx = canvas.getContext('2d', { alpha: false });
+                  if (ctx) drawFrame(ctx, { width: canvas.width, height: canvas.height }, product, snapshot, assets, Math.min(snapshot.duration, elapsed), snapshot.duration);
+                }
+              },
+            });
+            const record: RenderRecord = {
+              id: `${product.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, productId: product.id, title: product.title,
+              price: product.price, compareAtPrice: product.compareAtPrice, currency: product.currency,
+              imageUrl: product.imageUrl, imageLink: product.imageLink || product.imageUrl, storeUrl: product.storeUrl || '',
+              vendor: product.vendor || snapshot.brandName, duration: snapshot.duration, width: result.width, height: result.height,
+              mime: result.mime, extension: result.extension, bytes: result.bytes, hasAudio: result.hasAudio, poster: result.poster,
+              blob: result.blob, preset: snapshot.preset, presetName: PRESET_BY_ID[snapshot.preset].name,
+              createdAt: new Date().toISOString(), status: 'pending',
+            };
+            await saveRender(record);
+            setRenders(previous => [record, ...previous.filter(item => item.id !== record.id)]);
+            setSessionIds(previous => [...previous, record.id]);
+            setJobs(previous => ({ ...previous, [product.id]: { status: 'done', elapsed: snapshot.duration } }));
+          } catch (error) {
+            const aborted = controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError') || (error instanceof Error && /abort|cancel/i.test(error.message));
+            setJobs(previous => ({ ...previous, [product.id]: { status: aborted ? 'cancelled' : 'error', elapsed: previous[product.id]?.elapsed ?? 0, error: aborted ? undefined : (error instanceof Error ? error.message : 'Recording failed in this browser.') } }));
+          }
         }
-      }));
+      };
+      // Pool of parallel encoders: large catalog batches render 3 SKUs at a time instead of all at once.
+      let nextIndex = 0;
+      await Promise.all(Array.from({ length: Math.min(RENDER_CONCURRENCY, list.length) }, () => worker()));
     } finally {
       if (overallTimerRef.current) { clearInterval(overallTimerRef.current); overallTimerRef.current = null; }
       setOverallElapsed((performance.now() - startedAt) / 1000);
@@ -437,10 +448,11 @@ export default function Studio({ onHome, onAudit }: Props) {
             <div className="products-bar">
               <div>
                 <h2>{catalog.name}</h2>
-                <p>{selectedProducts.length} of 3 slots selected · {available.length} available SKUs · click products to select up to 3 for this batch</p>
+                <p>{selectedProducts.length} of {MAX_BATCH_SKUS} slots selected · {available.length} available SKUs · click products to select up to {MAX_BATCH_SKUS} for this batch</p>
               </div>
               <div className="products-bar-actions">
-                <button type="button" className="btn small ghost" onClick={selectTopOffers}><Sparkles size={15} /> Select top 3 offers</button>
+                <button type="button" className="btn small ghost" onClick={selectTopOffers}><Sparkles size={15} /> Top 3 offers</button>
+                <button type="button" className="btn small ghost" onClick={selectAllAvailable} disabled={available.length === 0}><Layers size={15} /> Select all {Math.min(available.length, MAX_BATCH_SKUS)}</button>
                 <button type="button" className="btn small ghost" onClick={() => { setSelectedIds([]); setSelectNotice(''); }} disabled={selectedIds.length === 0}>Clear</button>
               </div>
             </div>

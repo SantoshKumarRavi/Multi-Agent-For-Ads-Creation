@@ -44,7 +44,7 @@ const PLATFORM_CARDS = [
 const STEPS = [
   { icon: <Upload size={20} />, n: '01', title: 'Bring your catalog', copy: 'Start with the pre-loaded live Beardbrand snapshot, paste a Shopify CSV, upload an export, or pull products from a public store URL.' },
   { icon: <Wand2 size={20} />, n: '02', title: 'Direct the creative', copy: 'Pick a template, write your hook and CTA, toggle the offer badge, add your logo, set your palette and choose 6, 8 or 10 seconds.' },
-  { icon: <Clapperboard size={20} />, n: '03', title: 'Render in your browser', copy: 'The studio encodes real 1080p frames offline against the same engine as the preview — exact 30 fps, up to three SKUs in parallel, no render queue, no cold starts.' },
+  { icon: <Clapperboard size={20} />, n: '03', title: 'Render in your browser', copy: 'The studio encodes real 1080p frames offline against the same engine as the preview — exact 30 fps, up to 12 SKUs per batch with 3 encoding in parallel, no render queue, no cold starts.' },
   { icon: <BarChart3 size={20} />, n: '04', title: 'Approve, host & launch', copy: 'Review each reel, approve or reject, download the MP4s, publish public links and export a Meta feed CSV with video[0].url attached.' },
 ];
 const COMPARE = [

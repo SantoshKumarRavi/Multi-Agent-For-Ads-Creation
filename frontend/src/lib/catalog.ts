@@ -350,6 +350,9 @@ export function catalogToCsv(products: Product[]): string {
   ].map(cell).join(','))].join('\r\n');
 }
 
+export const RENDER_CONCURRENCY = 3;
+export const MAX_BATCH_SKUS = 12;
+
 export type CatalogAudit = {
   skuCount: number; availableCount: number; unavailableCount: number; discountedCount: number;
   avgDiscount: number | null; longTitleCount: number; missingImageLinkCount: number;
@@ -366,8 +369,8 @@ export function buildCatalogAudit(catalog: CatalogState, selectedIds: string[], 
   const missingImageLinkCount = products.filter(product => !/^https:\/\//i.test(product.imageLink || product.imageUrl)).length;
   const imageHosts = new Set(products.map(product => { try { return new URL(product.imageLink || product.imageUrl, 'https://local').hostname; } catch { return 'local'; } })).size;
   const selected = products.filter(product => selectedIds.includes(product.id) && product.available);
-  const batchCount = Math.max(1, Math.ceil(selected.length / 3));
-  const estimatedRenderSeconds = selected.length ? Math.ceil(Math.ceil(selected.length / 3) * durationSeconds + 2) : 0;
+  const batchCount = Math.max(1, Math.ceil(selected.length / RENDER_CONCURRENCY));
+  const estimatedRenderSeconds = selected.length ? Math.ceil(batchCount * durationSeconds + 2) : 0;
   const findings: CatalogAudit['findings'] = [];
   if (available.length >= 3) findings.push({ tone: 'good', title: `${available.length} available SKUs are ready for a video batch`, detail: 'Each SKU gets its own template-bound reel, price and offer badge with no manual editing.' });
   else findings.push({ tone: 'warn', title: available.length ? `Only ${available.length} available SKU${available.length === 1 ? '' : 's'}` : 'No available SKUs found', detail: 'Add in-stock products with HTTPS images so every feed row has a working video creative.' });
@@ -376,7 +379,7 @@ export function buildCatalogAudit(catalog: CatalogState, selectedIds: string[], 
   if (longTitleCount) findings.push({ tone: 'warn', title: `${longTitleCount} title${longTitleCount === 1 ? ' is' : 's are'} longer than 52 characters`, detail: 'The renderer auto-fits text, but shorter titles read faster on mobile. Test a shorter product name for those SKUs.' });
   if (missingImageLinkCount) findings.push({ tone: 'warn', title: `${missingImageLinkCount} SKU${missingImageLinkCount === 1 ? '' : 's'} lack an HTTPS image_link`, detail: 'Meta needs a public HTTPS image_link alongside video[0].url. Replace local or HTTP image paths before uploading the feed.' });
   if (products.length > available.length) findings.push({ tone: 'neutral', title: `${products.length - available.length} unavailable SKU${products.length - available.length === 1 ? '' : 's'} will be excluded`, detail: 'The studio and exported feed skip sold-out items so spend never lands on a dead product page.' });
-  findings.push({ tone: 'good', title: `Estimated render time for ${selected.length} selected SKU${selected.length === 1 ? '' : 's'}: ~${estimatedRenderSeconds}s`, detail: `${batchCount} parallel browser batch${batchCount === 1 ? '' : 'es'} at ${durationSeconds}s each, output 1080p MP4 with a synthesized sound bed.` });
+  findings.push({ tone: 'good', title: `Estimated render time for ${selected.length} selected SKU${selected.length === 1 ? '' : 's'}: ~${estimatedRenderSeconds}s`, detail: `${batchCount} browser batch${batchCount === 1 ? '' : 'es'} with up to ${RENDER_CONCURRENCY} reels encoded in parallel per batch, ${durationSeconds}s each, output 1080p MP4 with a synthesized sound bed.` });
   return {
     skuCount: products.length, availableCount: available.length, unavailableCount: products.length - available.length,
     discountedCount: discounted.length, avgDiscount, longTitleCount, missingImageLinkCount, imageHosts,

@@ -1,6 +1,6 @@
 import type { MutableRefObject } from 'react';
 import { AlertTriangle, ArrowRight, Check, Clapperboard, Eye, Film, Loader2, Pencil, RotateCcw, Square } from 'lucide-react';
-import type { Product } from '../lib/catalog';
+import { RENDER_CONCURRENCY, type Product } from '../lib/catalog';
 import type { TemplateConfig } from '../lib/templates';
 import { PRESET_BY_ID } from '../lib/templates';
 import type { RenderRecord } from '../lib/storage';
@@ -58,7 +58,7 @@ export default function RenderStage(props: Props) {
           <div className="render-summary-copy">
             {busy ? <Loader2 size={22} className="spin" /> : errorCount ? <AlertTriangle size={22} /> : <Check size={22} />}
             <div>
-              <strong>{busy ? `Rendering ${targets.length} reel${targets.length === 1 ? '' : 's'} in parallel` : allSettled ? `Batch finished in ${overallElapsed.toFixed(1)}s` : 'Batch ready to review'}</strong>
+              <strong>{busy ? `Rendering ${targets.length} reel${targets.length === 1 ? '' : 's'} · up to ${Math.min(RENDER_CONCURRENCY, targets.length)} in parallel` : allSettled ? `Batch finished in ${overallElapsed.toFixed(1)}s` : 'Batch ready to review'}</strong>
               <span>{busy ? `${overallElapsed.toFixed(1)}s elapsed · encoding 30 fps H.264 + AAC on this device · keep this tab open` : `${doneCount} of ${targets.length} rendered${errorCount ? ` · ${errorCount} failed` : ''} · ${formatDurationLabel(config.duration)} each · ${PRESET_BY_ID[config.preset].name} template`}</span>
             </div>
           </div>
@@ -99,7 +99,7 @@ export default function RenderStage(props: Props) {
                   </div>
                 </div>
                 <div className="job-info">
-                  <span className="job-index">REEL 0{index + 1} · {size.width}×{size.height}</span>
+                  <span className="job-index">REEL {String(index + 1).padStart(2, '0')} · {size.width}×{size.height}</span>
                   <strong>{product.title}</strong>
                   <div className="progress-track"><span style={{ width: `${job.status === 'done' ? 100 : pct}%` }} /></div>
                   <div className="job-meta">

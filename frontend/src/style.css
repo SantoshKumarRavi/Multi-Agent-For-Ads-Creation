@@ -309,7 +309,7 @@ code { font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace; font-si
 @media (max-width: 640px) {
   .nav { height: 66px; gap: 10px; }
   .nav-links { top: 66px; }
-  .nav-actions .btn.dark-green { padding: 9px 12px; font-size: 12px; border-radius: 10px; }
+  .nav-actions .btn.dark-green { display: none; }
   .brand-word { font-size: 16px; }
   .hero { padding-top: 40px; padding-bottom: 64px; }
   .hero-visual { height: 520px; }

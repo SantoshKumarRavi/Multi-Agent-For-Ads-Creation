@@ -94,6 +94,12 @@ export default function Studio({ onHome, onAudit }: Props) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [rendersLoaded, setRendersLoaded] = useState(false);
 
+  // Keep the active step visible in the horizontal mobile stepper whenever the studio advances.
+  useEffect(() => {
+    const active = document.querySelector<HTMLElement>('.studio-stepper .step-tab.active');
+    active?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, [step]);
+
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const overallTimerRef = useRef<number | null>(null);
   const miniCanvases = useRef<Record<string, HTMLCanvasElement | null>>({});

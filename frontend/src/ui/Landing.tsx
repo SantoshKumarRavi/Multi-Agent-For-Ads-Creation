@@ -213,6 +213,7 @@ export default function Landing({ onOpenStudio, onAudit }: Props) {
         <nav className={`nav-links ${menuOpen ? 'open' : ''}`} aria-label="Primary">
           {navLinks.map(link => <a key={link.href} href={link.href} onClick={() => setMenuOpen(false)}>{link.label}</a>)}
           <button type="button" className="btn ghost mobile-only" onClick={() => { setMenuOpen(false); onOpenStudio(); }}>Open studio</button>
+          <button type="button" className="btn accent mobile-only" onClick={() => { setMenuOpen(false); onAudit(); }}>Get Custom Catalog Audit</button>
         </nav>
         <div className="nav-actions">
           <button type="button" className="btn ghost hide-sm" onClick={onOpenStudio}>Open studio</button>

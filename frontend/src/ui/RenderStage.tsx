@@ -35,7 +35,7 @@ export default function RenderStage(props: Props) {
       <div className="empty-panel">
         <span className="empty-icon"><Clapperboard size={28} /></span>
         <h2>No reels rendered yet</h2>
-        <p>Pick your SKUs and a template, then hit <strong>Render</strong>. Each reel records in real time inside this tab — no upload queue, no waiting on a server.</p>
+        <p>Pick your SKUs and a template, then hit <strong>Render</strong>. Each reel encodes in this tab — no upload queue, no waiting on a server.</p>
         <button type="button" className="btn accent" onClick={props.onReEdit}>Back to template <ArrowRight size={16} /></button>
       </div>
     );

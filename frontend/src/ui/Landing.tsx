@@ -30,7 +30,7 @@ const PROOF = ['No signup wall', 'Runs 100% in your browser', 'Real H.264 / AAC 
 const METRICS = [
   { value: '5', label: 'studio-grade templates' },
   { value: '<30s', label: 'from catalog to rendered MP4' },
-  { value: '1080p', label: '9:16 or 4:5 · 30fps · sound on' },
+  { value: '1080p', label: '9:16, 4:5 or 1:1 · 30fps · sound on' },
   { value: '0', label: 'files uploaded to start rendering' },
 ];
 const PLATFORM_CARDS = [
@@ -44,7 +44,7 @@ const PLATFORM_CARDS = [
 const STEPS = [
   { icon: <Upload size={20} />, n: '01', title: 'Bring your catalog', copy: 'Start with the pre-loaded live Beardbrand snapshot, paste a Shopify CSV, upload an export, or pull products from a public store URL.' },
   { icon: <Wand2 size={20} />, n: '02', title: 'Direct the creative', copy: 'Pick a template, write your hook and CTA, toggle the offer badge, add your logo, set your palette and choose 6, 8 or 10 seconds.' },
-  { icon: <Clapperboard size={20} />, n: '03', title: 'Render in your browser', copy: 'The studio records real 1080p frames with the same engine as the preview — up to three SKUs in parallel, no render queue, no cold starts.' },
+  { icon: <Clapperboard size={20} />, n: '03', title: 'Render in your browser', copy: 'The studio encodes real 1080p frames offline against the same engine as the preview — exact 30 fps, up to three SKUs in parallel, no render queue, no cold starts.' },
   { icon: <BarChart3 size={20} />, n: '04', title: 'Approve, host & launch', copy: 'Review each reel, approve or reject, download the MP4s, publish public links and export a Meta feed CSV with video[0].url attached.' },
 ];
 const COMPARE = [
@@ -52,13 +52,13 @@ const COMPARE = [
   { old: 'Per-SKU versioning costs pile up for every catalog refresh', ours: 'Template binds to every SKU automatically — price, title and offer included' },
   { old: 'Static catalog tiles get skipped in busy feeds', ours: 'Motion-led hook → hero → CTA structure built for sound-on feeds' },
   { old: 'Handing MP4 files to media buyers via shared drives', ours: 'Hosted public URL per approved reel + exportable Meta feed CSV' },
-  { old: 'Freelancers or extra tools needed just to resize and caption', ours: '9:16 and 4:5, auto-fitted type, animated badges, composed in-browser' },
+  { old: 'Freelancers or extra tools needed just to resize and caption', ours: '9:16, 4:5 and 1:1 square DPAs, auto-fitted type, animated badges, composed in-browser' },
 ];
 const FAQS = [
   { q: 'Is CatalogReels really free?', a: 'Yes. The instant studio renders videos locally in your browser at no cost, with no login and no credit card. Public video hosting is included on a fair-use basis (up to 360 renders and 9 MB per file per day), so you can launch creatives without paying for infrastructure.' },
   { q: 'Do I need a special computer or plugin?', a: 'A desktop Chrome or Edge browser is recommended. The studio encodes every frame offline in the browser with WebCodecs at an exact 30 fps H.264/AAC MP4 (no screen recording, no dropped frames), with a MediaRecorder WebM fallback for other browsers. Nothing needs to be installed. Keep the studio tab open while rendering.' },
   { q: 'Which catalogs can I import?', a: 'The studio opens with a real Shopify snapshot of 8 Beardbrand products with bundled images, so rendering works instantly. You can also paste Shopify product-export CSV rows, upload a CSV export, or import a public Shopify store URL / products.json. Any generic CSV with title, price and HTTPS image_url columns works too.' },
-  { q: 'What exactly do I get from a render?', a: 'Each reel is a real video file: 1080×1920 (9:16) or 1080×1350 (4:5) at 30fps, H.264/AAC MP4 where supported (WebM fallback), with three animated scenes and an original synthesized music bed. You can preview it, approve or reject it, download it, and publish it to a public HTTPS URL.' },
+  { q: 'What exactly do I get from a render?', a: 'Each reel is a real video file: 1080×1920 (9:16), 1080×1350 (4:5) or 1080×1080 (1:1 square DPA) at 30fps, H.264/AAC MP4 where supported (WebM fallback), with three animated scenes, push transitions and an original synthesized music bed. You can preview it, approve or reject it, download it, and publish it to a public HTTPS URL.' },
   { q: 'Can I use these videos in Meta catalog ads?', a: 'Yes. Approve your reels, publish them to public URLs and export the Meta feed CSV. Each row includes id, title, price, availability, link, image_link and video[0].url. Meta requires public HTTPS URLs, so the export flags any SKU whose catalog image_link is not HTTPS.' },
   { q: 'What happens to my catalog data?', a: 'CSV files and product selections are parsed and stored locally on your device. External product images are routed through a safety-checked same-origin proxy so the canvas stays untainted. When you request a catalog audit, only the details you submit — plus your catalog snapshot if you choose to attach it — are sent to our lead server.' },
 ];

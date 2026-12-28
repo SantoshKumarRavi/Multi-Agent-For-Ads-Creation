@@ -587,7 +587,7 @@ export default function Studio({ onHome, onAudit }: Props) {
                   <div className="delivery-row">
                     <div><span className="mini-label">Format</span>
                       <div className="segmented small">
-                        {(['9:16', '4:5'] as VideoFormat[]).map(format => <button key={format} type="button" className={config.format === format ? 'active' : ''} onClick={() => setConfig(current => ({ ...current, format }))}>{format === '9:16' ? '9:16 · Reels / Stories' : '4:5 · Feed'}</button>)}
+                        {(['9:16', '4:5', '1:1'] as VideoFormat[]).map(format => <button key={format} type="button" className={config.format === format ? 'active' : ''} onClick={() => setConfig(current => ({ ...current, format }))}>{format === '9:16' ? '9:16 · Reels / Stories' : format === '4:5' ? '4:5 · Feed' : '1:1 · Square DPA'}</button>)}
                       </div>
                     </div>
                     <div><span className="mini-label">Duration</span>
@@ -607,7 +607,7 @@ export default function Studio({ onHome, onAudit }: Props) {
                   <button type="button" className="btn accent large wide" onClick={() => void startRender()} disabled={busy || targets.length === 0}>
                     <Clapperboard size={19} /> Render {targets.length} reel{targets.length === 1 ? '' : 's'} in browser · ~{config.duration}s
                   </button>
-                  <span className="mini-note">Recording runs in real time in this tab — keep it visible until finished. Files save to this device automatically.</span>
+                  <span className="mini-note">Encoding runs offline on this device — keep this tab open until it finishes. Files save to this device automatically.</span>
                 </div>
               </div>
             </div>

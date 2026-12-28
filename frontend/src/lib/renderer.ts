@@ -309,6 +309,11 @@ function drawMotif(c: SceneContext, seedShift = 0) {
 function imageBox(c: SceneContext): { x: number; y: number; w: number; h: number; radius: number; full: boolean } {
   const preset = PRESET_BY_ID[c.config.preset];
   if (preset.imageStyle === 'fullbleed') return { x: 0, y: 0, w: c.w, h: c.h, radius: 0, full: true };
+  if (c.h / c.w < 1.15) {
+    // Square DPAs use a horizontal product-left / copy-right composition so the square product photo is never cropped.
+    const size = 462 * c.unit;
+    return { x: 64 * c.unit, y: 208 * c.unit, w: size, h: size, radius: (preset.imageStyle === 'split' ? 40 : 48) * c.unit, full: false };
+  }
   const tall = c.h / c.w > 1.6;
   if (preset.imageStyle === 'split') {
     const y = c.unit * 196; const h = (tall ? 1010 : 700) * c.unit; return { x: 64 * c.unit, y, w: c.w - 128 * c.unit, h, radius: 40 * c.unit, full: false };
@@ -410,16 +415,30 @@ function badgeFor(c: SceneContext): { text: string; bg: string; ink: string } | 
   return { text: 'BESTSELLER', bg: accent, ink: contrastInk(accent) };
 }
 
-function drawBenefitPill(c: SceneContext, text: string, x: number, y: number, opts: { align?: 'left' | 'center'; size?: number; scale?: number } = {}) {
+function fitLabelWithEllipsis(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  const words = text.split(/\s+/).filter(Boolean);
+  for (let count = words.length - 1; count >= 1; count--) {
+    const candidate = words.slice(0, count).join(' ').replace(/[.,;:!?\-–—]+$/, '') + '…';
+    if (ctx.measureText(candidate).width <= maxWidth) return candidate;
+  }
+  let raw = text;
+  while (raw.length > 1 && ctx.measureText(raw + '…').width > maxWidth) raw = raw.slice(0, -1);
+  return raw.trimEnd() + '…';
+}
+
+function drawBenefitPill(c: SceneContext, text: string, x: number, y: number, opts: { align?: 'left' | 'center'; size?: number; scale?: number; maxWidth?: number } = {}) {
   if (!text.trim()) return;
   const { ctx, config, unit } = c;
   const size = opts.size ?? unit * 34;
   const scale = clamp01(opts.scale ?? 1); if (scale <= 0.01) return;
   ctx.save();
   setFont(ctx, FONT_BODY, 650, size);
-  const maxW = c.w - 200 * unit;
-  let label = text.trim(); let tracked = 0.3 * unit;
-  while (ctx.measureText(label).width + size * 3.6 > maxW && label.length > 8) label = label.slice(0, -2).trimEnd();
+  const maxW = opts.maxWidth ?? c.w - 200 * unit;
+  // Shrink long benefit lines at word boundaries with an ellipsis instead of slicing mid-word.
+  const maxTextW = Math.max(size * 5, maxW - size * 3.6);
+  let label = fitLabelWithEllipsis(ctx, text.trim(), maxTextW);
+  let tracked = 0.3 * unit;
   ctx.translate(x, y); ctx.scale(scale, scale);
   const textW = measureTracked(ctx, label, tracked);
   const padX = size * 1.15, dot = size * 0.5, gap = size * 0.62;
@@ -434,7 +453,7 @@ function drawBenefitPill(c: SceneContext, text: string, x: number, y: number, op
   ctx.restore();
 }
 
-function drawPriceRow(c: SceneContext, x: number, baseline: number, opts: { align?: 'left' | 'center'; size?: number; scale?: number; showSavePill?: boolean } = {}) {
+function drawPriceRow(c: SceneContext, x: number, baseline: number, opts: { align?: 'left' | 'center'; size?: number; scale?: number; showSavePill?: boolean; maxWidth?: number } = {}) {
   const { ctx, config, product, unit } = c;
   let size = opts.size ?? unit * 124;
   const scale = clamp01(opts.scale ?? 1); if (scale <= 0.01) return;
@@ -443,7 +462,7 @@ function drawPriceRow(c: SceneContext, x: number, baseline: number, opts: { alig
   const compare = product.compareAtPrice && product.compareAtPrice > product.price ? product.compareAtPrice : null;
   const compareText = compare ? formatMoney(compare, product.currency, { cents: !Number.isInteger(compare) }) : '';
   const pct = opts.showSavePill === false ? 0 : discountPercent(product);
-  const maxWidth = (c.w - 168 * unit) * (opts.align === 'center' ? 0.86 : 1);
+  const maxWidth = opts.maxWidth ?? (c.w - 168 * unit) * (opts.align === 'center' ? 0.86 : 1);
   const metrics = (s: number) => {
     setFont(ctx, FONT_DISPLAY, 900, s);
     const priceW = measureTracked(ctx, priceText, -s * 0.02);
@@ -460,7 +479,7 @@ function drawPriceRow(c: SceneContext, x: number, baseline: number, opts: { alig
   if (m.total > maxWidth) { size = Math.max(unit * 44, size * (maxWidth / m.total)); m = metrics(size); }
   ctx.save();
   const startX = opts.align === 'center' ? x - m.total / 2 : x;
-  ctx.translate(startX + m.total / 2, baseline - size * 0.36); ctx.scale(scale, scale); ctx.translate(-(m.total / 2), -(baseline - size * 0.36));
+  ctx.translate(startX + m.total / 2, baseline - size * 0.36); ctx.scale(scale, scale); ctx.translate(-(startX + m.total / 2), -(baseline - size * 0.36));
   ctx.textBaseline = 'alphabetic';
   setFont(ctx, FONT_DISPLAY, 900, size); ctx.fillStyle = config.ink;
   ctx.save(); ctx.letterSpacing = `${-size * 0.02}px`; ctx.textAlign = 'left'; ctx.fillText(priceText, startX, baseline); ctx.restore();
@@ -504,18 +523,31 @@ function drawHookScene(c: SceneContext) {
   drawSceneCounter(c, 1);
 
   const uppercase = preset.headlineCase === 'upper';
+  const square = h / w < 1.15;
   const hook = config.hook.trim() || 'MEET YOUR NEW FAVORITE';
   if (full) {
-    const regionTop = h * (h < 1500 ? 0.42 : 0.46);
-    const maxSize = (serif ? 182 : 158) * unit * (h < 1500 ? 0.8 : 1);
-    const fits = fitLines(ctx, uppercase ? hook.toUpperCase() : hook, serif, serif ? 400 : 900, maxSize, 92 * unit, w - 168 * unit, 4, serif ? 0.9 : 0.94, h * 0.27);
+    const regionTop = h * (square ? 0.38 : h < 1500 ? 0.42 : 0.46);
+    const maxSize = (serif ? 182 : 158) * unit * (square ? 0.9 : h < 1500 ? 0.8 : 1);
+    const fits = fitLines(ctx, uppercase ? hook.toUpperCase() : hook, serif, serif ? 400 : 900, maxSize, 92 * unit, w - 168 * unit, 4, serif ? 0.9 : 0.94, h * (square ? 0.3 : 0.27));
     setFont(ctx, serif, serif ? 400 : 900, fits.size);
     const topBaseline = regionTop + fits.size * 0.82;
     const end = drawTextBlock(ctx, hook, 84 * unit, topBaseline, {
       font: serif, size: fits.size, weight: serif ? 400 : 900, color: config.ink, align: 'left',
       maxWidth: w - 168 * unit, maxLines: 4, lineHeight: serif ? 0.9 : 0.94, uppercase, letterSpacing: serif ? 0 : -fits.size * 0.028,
     }, { progress: headlineIn, stagger: 0.12, rise: fits.size * 0.5, mode: 'mask' });
-    drawBenefitPill(c, config.benefitLine, 84 * unit, Math.min(h - 230 * unit, end + unit * 34), { scale: easeOutCubic(clamp01((p * sceneSec - 0.35) / 0.5)) });
+    drawBenefitPill(c, config.benefitLine, 84 * unit, Math.min(h - unit * (square ? 206 : 230), end + unit * 34), { scale: easeOutCubic(clamp01((p * sceneSec - 0.35) / 0.5)) });
+    drawFooterMetaForScene(c);
+  } else if (square) {
+    const colX = 572 * unit; const colW = w - colX - 64 * unit;
+    const top = 214 * unit;
+    const maxSize = (serif ? 100 : 88) * unit;
+    const fits = fitLines(ctx, uppercase ? hook.toUpperCase() : hook, serif, serif ? 400 : 900, maxSize, 48 * unit, colW, 4, serif ? 0.92 : 0.95, 372 * unit);
+    const end = drawTextBlock(ctx, hook, colX, top + fits.size * 0.8, {
+      font: serif, size: fits.size, weight: serif ? 400 : 900, color: config.ink,
+      maxWidth: colW, maxLines: 4, lineHeight: serif ? 0.92 : 0.95, uppercase,
+      letterSpacing: serif ? 0 : -fits.size * 0.022,
+    }, { progress: headlineIn, stagger: 0.11, rise: fits.size * 0.45, mode: 'mask' });
+    drawBenefitPill(c, config.benefitLine, colX, Math.min(710 * unit, end + 72 * unit), { scale: easeOutCubic(clamp01((p * sceneSec - 0.3) / 0.5)), size: unit * 30, maxWidth: colW });
     drawFooterMetaForScene(c);
   } else {
     const textTop = box.y + box.h + (h < 1500 ? unit * 96 : unit * 128);
@@ -571,6 +603,7 @@ function drawHeroScene(c: SceneContext) {
   const serif = configHeadlineFont(c);
   const box = imageBox(c);
   const compact = h < 1500;
+  const square = h / w < 1.15;
   const t = p * sceneSec;
   ctx.fillStyle = config.background; ctx.fillRect(0, 0, w, h);
   if (!full) drawMotif(c, 0.4);
@@ -584,14 +617,14 @@ function drawHeroScene(c: SceneContext) {
   const pct = discountPercent(product);
   const badgeShowsDiscount = Boolean(badge && pct && badge.text === `SAVE ${pct}%`);
   if (badge) {
-    if (full) drawBadge(ctx, badge.text, w - 150 * unit, h * (compact ? 0.5 : 0.56), { bg: badge.bg, ink: badge.ink, size: unit * 46, scale: badgeScale, rotate: 0.07, align: 'right' });
-    else drawBadge(ctx, badge.text, box.x + box.w - 46 * unit, box.y + 86 * unit, { bg: badge.bg, ink: badge.ink, size: unit * 44, scale: badgeScale, rotate: 0.05, align: 'right' });
+    if (full) drawBadge(ctx, badge.text, w - 150 * unit, h * (square ? 0.325 : compact ? 0.5 : 0.56), { bg: badge.bg, ink: badge.ink, size: unit * 46, scale: badgeScale, rotate: 0.07, align: 'right' });
+    else drawBadge(ctx, badge.text, box.x + box.w - (square ? 38 : 46) * unit, box.y + (square ? 76 : 86) * unit, { bg: badge.bg, ink: badge.ink, size: unit * (square ? 38 : 44), scale: badgeScale, rotate: 0.05, align: 'right' });
   }
 
   const priceScale = easeOutCubic(clamp01((t - 0.1) / 0.5));
   if (full) {
-    const priceBase = h - unit * (compact ? 300 : 330);
-    const titleRegionTop = h * (compact ? 0.55 : 0.615);
+    const priceBase = h - unit * (square ? 238 : compact ? 300 : 330);
+    const titleRegionTop = h * (square ? 0.42 : compact ? 0.55 : 0.615);
     const maxTitleH = priceBase - unit * 118 - titleRegionTop;
     const fits = fitLines(ctx, product.title, serif, serif ? 400 : 850, (serif ? 128 : 104) * unit * (compact ? 0.82 : 1), 60 * unit, w - 168 * unit, 3, serif ? 0.93 : 0.98, maxTitleH);
     drawTextBlock(ctx, product.title, 84 * unit, titleRegionTop + fits.size * 0.82, {
@@ -599,8 +632,19 @@ function drawHeroScene(c: SceneContext) {
       maxWidth: w - 168 * unit, maxLines: 3, lineHeight: serif ? 0.93 : 0.98, letterSpacing: serif ? 0 : -fits.size * 0.015,
     }, { progress: clamp01((t - 0.05) / 0.5), stagger: 0.1, rise: fits.size * 0.35 });
     drawPriceRow(c, 84 * unit, priceBase, { scale: priceScale, size: unit * (compact ? 106 : 128), showSavePill: !badgeShowsDiscount });
-    const benefitY = h - unit * 178;
+    const benefitY = h - unit * (square ? 150 : 178);
     drawBenefitDotLine(c, config.benefitLine, 84 * unit, benefitY, easeOutCubic(clamp01((t - 0.4) / 0.5)));
+    drawFooterMetaForScene(c);
+  } else if (square) {
+    const colX = 572 * unit; const colW = w - colX - 64 * unit;
+    const titleTop = 230 * unit;
+    const priceBase = 604 * unit;
+    const fits = fitLines(ctx, product.title, serif, serif ? 400 : 850, (serif ? 82 : 70) * unit, 44 * unit, colW, 3, serif ? 0.93 : 0.98, 252 * unit);
+    drawTextBlock(ctx, product.title, colX, titleTop + fits.size * 0.82, {
+      font: serif, size: fits.size, weight: serif ? 400 : 850, color: config.ink,
+      maxWidth: colW, maxLines: 3, lineHeight: serif ? 0.93 : 0.98, letterSpacing: serif ? 0 : -fits.size * 0.015,
+    }, { progress: clamp01((t - 0.05) / 0.5), stagger: 0.1, rise: fits.size * 0.35 });
+    drawPriceRow(c, colX, priceBase, { scale: priceScale, size: unit * 84, showSavePill: !badgeShowsDiscount, maxWidth: colW });
     drawFooterMetaForScene(c);
   } else {
     const titleTop = box.y + box.h + (compact ? unit * 88 : unit * 116);
@@ -624,8 +668,7 @@ function drawBenefitDotLine(c: SceneContext, text: string, x: number, y: number,
   ctx.save();
   ctx.globalAlpha = local;
   setFont(ctx, FONT_BODY, 650, unit * 32);
-  let label = text.trim();
-  while (ctx.measureText(label).width > c.w - 250 * unit && label.length > 8) label = label.slice(0, -2).trimEnd();
+  const label = fitLabelWithEllipsis(ctx, text.trim(), c.w - 250 * unit);
   ctx.fillStyle = config.accent; ctx.beginPath(); ctx.arc(x + unit * 14, y - unit * 11, unit * 13, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = contrastInk(config.accent); ctx.lineWidth = unit * 5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   ctx.beginPath(); ctx.moveTo(x + unit * 7, y - unit * 11); ctx.lineTo(x + unit * 12.5, y - unit * 5.5); ctx.lineTo(x + unit * 21, y - unit * 17); ctx.stroke();
@@ -683,6 +726,7 @@ function drawCtaScene(c: SceneContext) {
   const serif = configHeadlineFont(c);
   const box = imageBox(c);
   const compact = h < 1500;
+  const square = h / w < 1.15;
   const t = p * sceneSec;
   const uppercase = preset.headlineCase === 'upper';
   ctx.fillStyle = config.background; ctx.fillRect(0, 0, w, h);
@@ -703,10 +747,10 @@ function drawCtaScene(c: SceneContext) {
   const headline = (config.cta || 'Shop now').trim();
   const buttonIn = clamp01((t - 0.28) / 0.55);
   if (full) {
-    const microY = h * (compact ? 0.36 : 0.4);
+    const microY = h * (square ? 0.3 : compact ? 0.36 : 0.4);
     ctx.save(); ctx.globalAlpha = easeOutCubic(clamp01(t / 0.4)); ctx.fillStyle = config.accent; ctx.textBaseline = 'middle';
     setFont(ctx, FONT_BODY, 700, unit * 28); fillTracked(ctx, 'READY WHEN YOU ARE', w / 2, microY, 6, 'center'); ctx.restore();
-    const maxSize = (serif ? 200 : 164) * unit * (compact ? 0.8 : 1);
+    const maxSize = (serif ? 200 : 164) * unit * (square ? 0.82 : compact ? 0.8 : 1);
     const fits = fitLines(ctx, uppercase ? headline.toUpperCase() : headline, serif, serif ? 400 : 900, maxSize, 104 * unit, w - 160 * unit, 2, serif ? 0.9 : 0.94, h * 0.2);
     const blockH = fits.lines.length * fits.lineHeight;
     const top = microY + unit * 44;
@@ -715,10 +759,10 @@ function drawCtaScene(c: SceneContext) {
       font: serif, size: fits.size, weight: serif ? 400 : 900, color: config.ink, align: 'center',
       maxWidth: w - 160 * unit, maxLines: 2, lineHeight: serif ? 0.9 : 0.94, uppercase, letterSpacing: serif ? 0 : -fits.size * 0.025,
     }, { progress: clamp01(t / 0.4), stagger: 0.1, rise: fits.size * 0.45, mode: 'mask' });
-    const buttonY = top + blockH + unit * (compact ? 104 : 128);
+    const buttonY = top + blockH + unit * (square ? 92 : compact ? 104 : 128);
     drawCtaButton(c, w / 2, buttonY, buttonIn);
-    const recapY = buttonY + unit * (compact ? 128 : 152);
-    if (recapY < h - unit * 210) {
+    const recapY = buttonY + unit * (square ? 104 : compact ? 128 : 152);
+    if (recapY < h - unit * (square ? 186 : 210)) {
       const recap = `${product.title}${discountPercent(product) ? '' : ''}`;
       ctx.save(); ctx.globalAlpha = clamp01((t - 0.55) / 0.4); ctx.fillStyle = rgba(config.ink, 0.78); ctx.textAlign = 'center';
       setFont(ctx, FONT_BODY, 600, unit * 31);
@@ -727,7 +771,18 @@ function drawCtaScene(c: SceneContext) {
       ctx.fillText(`${line} · ${formatMoney(product.price, product.currency, { cents: !Number.isInteger(product.price) })}`, w / 2, recapY);
       ctx.restore();
     }
-    drawBenefitDotLineCentered(c, config.benefitLine, h - unit * 168, clamp01((t - 0.45) / 0.4));
+    drawBenefitDotLineCentered(c, config.benefitLine, h - unit * (square ? 156 : 168), clamp01((t - 0.45) / 0.4));
+    drawFooterMetaForScene(c);
+  } else if (square) {
+    const colX = 572 * unit; const colW = w - colX - 64 * unit;
+    const top = 226 * unit;
+    const maxSize = (serif ? 92 : 80) * unit;
+    const fits = fitLines(ctx, uppercase ? headline.toUpperCase() : headline, serif, serif ? 400 : 900, maxSize, 46 * unit, colW, 2, serif ? 0.9 : 0.94, 220 * unit);
+    drawTextBlock(ctx, headline, colX, top + fits.size * 0.78, {
+      font: serif, size: fits.size, weight: serif ? 400 : 900, color: config.ink,
+      maxWidth: colW, maxLines: 2, lineHeight: serif ? 0.9 : 0.94, uppercase, letterSpacing: serif ? 0 : -fits.size * 0.025,
+    }, { progress: clamp01(t / 0.4), stagger: 0.11, rise: fits.size * 0.4, mode: 'mask' });
+    drawCtaButton(c, w / 2, 800 * unit, buttonIn);
     drawFooterMetaForScene(c);
   } else {
     const top = box.y + box.h + (compact ? unit * 84 : unit * 112);
@@ -750,7 +805,7 @@ function drawBenefitDotLineCentered(c: SceneContext, text: string, y: number, pr
   const local = clamp01(progress); if (local <= 0) return;
   ctx.save(); ctx.globalAlpha = local;
   setFont(ctx, FONT_BODY, 650, unit * 31);
-  let label = text.trim(); while (ctx.measureText(label).width > w - 260 * unit && label.length > 8) label = label.slice(0, -2).trimEnd();
+  const label = fitLabelWithEllipsis(ctx, text.trim(), w - 260 * unit);
   const textW = ctx.measureText(label).width; const total = textW + unit * 44;
   const x = w / 2 - total / 2;
   ctx.fillStyle = config.accent; ctx.beginPath(); ctx.arc(x + unit * 12, y - unit * 11, unit * 12, 0, Math.PI * 2); ctx.fill();

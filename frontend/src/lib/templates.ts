@@ -1,6 +1,6 @@
 export type PresetId = 'volt' | 'editorial' | 'midnight' | 'citrus' | 'swiss';
 export type BadgeMode = 'discount' | 'new' | 'best' | 'none';
-export type VideoFormat = '9:16' | '4:5';
+export type VideoFormat = '9:16' | '4:5' | '1:1';
 
 export type TemplateConfig = {
   preset: PresetId;
@@ -117,7 +117,9 @@ export function applyPreset(id: PresetId, current: TemplateConfig): TemplateConf
 }
 
 export function formatDimensions(format: VideoFormat): { width: number; height: number; label: string } {
-  return format === '4:5' ? { width: 1080, height: 1350, label: '1080 × 1350 · 4:5' } : { width: 1080, height: 1920, label: '1080 × 1920 · 9:16' };
+  if (format === '4:5') return { width: 1080, height: 1350, label: '1080 × 1350 · 4:5' };
+  if (format === '1:1') return { width: 1080, height: 1080, label: '1080 × 1080 · 1:1' };
+  return { width: 1080, height: 1920, label: '1080 × 1920 · 9:16' };
 }
 
 export function isTemplateConfig(value: unknown): value is TemplateConfig {

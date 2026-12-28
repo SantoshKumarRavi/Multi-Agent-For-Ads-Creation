@@ -219,6 +219,13 @@ Two creative-quality defects were found in the previous release by frame-by-fram
 - In the production studio (Chrome), Editorial 1:1 8 s batch of 3 finished in **6.1 s**, each 1080×1080, 3.3–3.4 MB H.264 MP4 + AAC music bed. Bold Fortune was approved and published → `https://catalog-to-reels.vercel.app/api/public/render/b0e8ce27c2aac79b4ec4f81dfd0b454bbf36f3f128f651b678a0fc632d34fc74`.
 - Unauthenticated CLI GET: 200 `video/mp4`, 3,582,834 bytes, `Cache-Control: public, max-age=31536000, immutable`. `ffprobe`: H.264 High, 1080×1080, `yuv420p` tv range, **30/1 fps**, **240 frames**, video 8.000 s / 3.45 Mb/s; AAC-LC 48 kHz stereo 8.000 s; `volumedetect` mean −19.3 dB / max −4.2 dB. Production frame at 5.2 s shows the square card layout, "NEW ARRIVAL" badge, title and `$119.85 $141 SAVE 15%` price row flush with the title.
 
+## Bulk catalog batches: up to 12 SKUs, 3 parallel encoders · December 28, 2026
+
+- **Gap:** the studio capped every batch at 3 SKUs, so a real catalog could only be rendered three products at a time; Hunch-style bulk creative production needs batch scale.
+- **Changes (`catalog.ts`, `Studio.tsx`, `RenderStage.tsx`, `Landing.tsx`):** added `MAX_BATCH_SKUS = 12` and `RENDER_CONCURRENCY = 3`; products bar now shows "x of 12 slots selected" with **Top 3 offers**, **Select all N** and **Clear** actions; render runs a 3-worker pool (queue states shown per card: queued → rendering → done) so large batches never spawn 12 simultaneous encoders; job cards label `REEL 0N` dynamically; audit estimate uses the same concurrency math; render CTA estimate is `ceil(selected / 3) × duration`.
+- **Local verification:** Chrome Vite dev, 8-SKU Volt Drop 9:16 8 s batch — finished in 60.0 s, max 3 rendering / 5 queued, all 8 MP4s saved (4.2–5.6 MB each), 0 errors. `npx tsc -p frontend/tsconfig.json --noEmit` clean.
+- **Production verification:** deployed `catalog-to-reels-e30uxh8kn-santhosh1.vercel.app` → `catalog-to-reels.vercel.app` serving `index-DdKH3PM_.js`. In production Chrome, **Select all 8** → Volt Drop 9:16 → 8 reels finished in **19.9 s** (max 3 rendering / 5 queued, 8 done, 0 errors); review list shows 8 new H.264 MP4 records (1080×1920, 4.1–5.3 MB, AAC music bed each).
+
 ## Mobile landing nav + studio stepper fix · December 28, 2026
 
 - **Found:** at 390 px the landing nav overflowed (`innerWidth` 445 px): the header "Get Custom Catalog Audit" button pushed the `.nav-toggle` hamburger to x=404–444, clipped by `overflow-x: hidden`, leaving no way to open the mobile menu.

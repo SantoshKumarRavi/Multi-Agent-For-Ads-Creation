@@ -623,7 +623,7 @@ export default function Studio({ onHome, onAudit }: Props) {
 
                 <div className="render-cta">
                   <button type="button" className="btn accent large wide" onClick={() => void startRender()} disabled={busy || targets.length === 0}>
-                    <Clapperboard size={19} /> Render {targets.length} reel{targets.length === 1 ? '' : 's'} in browser · ~{config.duration}s
+                    <Clapperboard size={19} /> Render {targets.length} reel{targets.length === 1 ? '' : 's'} in browser · ~{Math.ceil(Math.max(1, targets.length) / RENDER_CONCURRENCY) * config.duration}s
                   </button>
                   <span className="mini-note">Encoding runs offline on this device — keep this tab open until it finishes. Files save to this device automatically.</span>
                 </div>

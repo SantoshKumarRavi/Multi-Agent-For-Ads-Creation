@@ -152,7 +152,7 @@ npx --yes vercel@latest deploy --prebuilt --prod
 
 - Hosting public renders stores the file in Supabase Storage when the Render environment has storage configured, otherwise on local `MEDIA_DIR` disk (not durable on a free Render instance across redeploys). A free Render instance also sleeps between requests. Hosted video links are best-effort, not a CDN — re-publish a reel if its link stops resolving. The backend records the `public_renders` row in PostgreSQL either way.
 - Render uploads are capped at 9 MB of video bytes (12 MB HTTP body limit); local publish of a ~3.4 MB MP4 took 5–6 s on the dev machine, so allow for cold starts and upload time on production.
-- Browser video encoding is real-time and tab-visibility dependent, as with any `MediaRecorder` pipeline.
+- Browser video encoding is real-time and tab-visibility dependent, as with any `MediaRecorder` pipeline. (Superseded for Chrome/Edge on December 28, 2026 by the offline WebCodecs engine — see the next section.)
 - No real customer lead has been acquired yet; the audit form is a conversion surface, not proof of demand.
 
 ## Instant Studio production verification · December 28, 2026
@@ -167,3 +167,31 @@ The release is live on both hosts and was verified through the public Vercel ori
 - **Feed export.** Step 4 showed 1 approved reel, 1 hosted, 1 feed-ready row. The downloaded `meta-catalog-video-feed-beardbrand.csv` contained the real product row: id `15302890226034`, title, description, `in stock`, `new`, `109.65 USD`, product link, HTTPS Shopify CDN `image_link`, brand `Beardbrand`, and `video[0].url` set to the published URL above.
 - **Lead capture.** Submitting the production audit form returned `AUDIT REQUEST RECEIVED` with reference `GR-330082` (self-test lead `santhosh+prodselftest@catalog-to-reels.test`, 8 SKUs analyzed, 4 with offers, ~8 s estimated batch render). The lead is stored in the production `leads` table. This is a self-test, not a real external customer.
 - **Fix shipped during verification (`cc6b3d6`).** After a page refresh, IndexedDB-restored renders for the loaded catalog now appear in step 3 as "Saved reels on this device" (previously they were only reachable in step 4), and the live job grid only renders when a batch exists. Verified in production after redeploy: 3 restored review cards, and publish succeeded.
+
+## Deterministic 30 fps WebCodecs render + push transitions · December 28, 2026
+
+Two creative-quality defects were found in the previous release by frame-by-frame inspection of the rendered MP4: reel playback averaged only ~13–30 fps with dropped frames (realtime `MediaRecorder`), and scene transitions were an alpha crossfade that ghosted overlapping titles, badges and buttons. Both were replaced.
+
+**Renderer (`frontend/src/lib/renderer.ts`)**
+
+- Scene windows (`hook` 0–0.30, `hero` 0.26–0.78, `cta` 0.74–1) now overlap in a short push window handled by `sceneState()`. The outgoing scene slides up by `-h·ease(t)` while the incoming scene rises from `+h·(1-ease(t))`; no alpha blending, no double-exposed layouts.
+- Brand chip, scene counter and footer meta are painted once per frame in `drawFrameChrome()` after both scenes (scenes pass `chrome=false`), so chrome is never duplicated during a transition. The brand chip stays anchored with a translucent background-matched pill for legibility over sliding content; counter and footer fade out before swapping labels at the transition midpoint and fade back in on the incoming scene.
+- Hero computes `badgeShowsDiscount` so the floating SAVE badge and the inline price-row SAVE pill never both render for the same discount.
+
+**Encoder (`frontend/src/lib/recorder.ts`, `frontend/src/lib/audio.ts`, `mp4-muxer` 5.2.2 MIT)**
+
+- Chrome/Edge now encode offline through WebCodecs: `OfflineAudioContext` renders the synthesized music bed at 48 kHz stereo to the exact reel duration; `AudioEncoder` encodes AAC-LC 128 kb/s; `VideoEncoder` encodes H.264 High profile (`avc1.640028` preferred, 9 Mb/s target, `latencyMode:'quality'`, `hardwareAcceleration:'prefer-software'`, `avc.format:'avc'`) from an offscreen 1080×1920 / 1080×1350 canvas at a fixed 30 fps timeline (240 frames for 8 s, keyframe every 2 s); `mp4-muxer` writes a fast-start MP4 in memory. Software encoding was chosen after the hardware encoder produced visible macroblocking on dark gradients during motion and full-range `yuvj420p`; the software path outputs limited-range `yuv420p` at 4.4–4.5 Mb/s actual.
+- Real-time `MediaRecorder` capture remains as an automatic fallback when WebCodecs H.264/AAC is unavailable; the WebM fallback is unchanged. UI copy in the render stage and landing FAQ now reflects the offline encoder.
+
+**Local verification**
+
+- `npm test` → 27/27 pass; `npx tsc -p frontend/tsconfig.json --noEmit` clean; `npm run build -w frontend` → `index-BPJhd48C.js` (377.92 kB, 116.67 kB gzip) + `mp4-muxer-DfemXBDT.js` (31.42 kB, 9.23 kB gzip).
+- Chrome (Vite dev): Volt Drop 9:16 8 s batch of 3 rendered in 10.6–11.5 s; Midnight 4:5 8 s batch in 10.4 s. `ffprobe` on a local 8 s Volt Drop MP4: H.264 High, 1080×1920, `yuv420p`, `color_range=tv`, 30/1 avg fps, **240 frames**, video 8.000 s / 4.40 Mb/s, AAC-LC 48 kHz stereo 128 kb/s 8.000 s, 4,532,021 bytes. Midnight 4:5: 1080×1350, 240 frames, 8.000 s, 2.74 Mb/s, 2.87 MB.
+- Frame inspection at 2.10/2.16/2.20/2.24/2.28/2.32/2.38 s and 6.0–6.32 s confirmed: push transition with no title/badge ghosting, brand chip persistent, counter/footer swap only at the transition midpoint, single SAVE 15% badge, clean dark gradients (no macroblocks).
+
+**Production verification**
+
+- Vercel production deployment `https://catalog-to-reels-i71pyfp25-santhosh1.vercel.app` aliased to `https://catalog-to-reels.vercel.app`; served bundle `assets/index-BPJhd48C.js`; `/api/health` 200 with the same capabilities and release tag.
+- In the production studio (Chrome), Volt Drop 9:16 8 s batch of 3 finished in **7.6 s**; each card reported 4.3–4.4 MB H.264 MP4 with AAC music bed. Tree Ranger was approved and published → `https://catalog-to-reels.vercel.app/api/public/render/9ac4e419ff46f27822729621e7a4f608e2fbd3abbf0392add699bad3d14d50b7`.
+- Unauthenticated CLI GET of the hosted URL: 200 `video/mp4`, 4,532,645 bytes, `Cache-Control: public, max-age=31536000, immutable`, CORS for the app origin. `ffprobe`: H.264 High `avc1`, 1080×1920, `yuv420p` tv range, **30/1 avg fps**, **240 frames**, video 8.000 s / 4.40 Mb/s; AAC-LC 48 kHz stereo 128.6 kb/s, 8.000 s; container 8.000 s / 4.53 Mb/s. `ffmpeg volumedetect`: mean −17.3 dB, max −2.5 dB (real music bed present). Frames at 0.5/2.24/4.2/6.1/6.3/7.3 s confirmed clean push transitions, persistent chrome and intact CTA.
+- Step 4 showed 2 approved, 2 hosted, 1 feed-ready (newest approved render per SKU enters the feed). Downloaded `meta-catalog-video-feed-beardbrand.csv` (551 bytes) has the Tree Ranger row with `video[0].url` set to the new `9ac4e419…` URL.

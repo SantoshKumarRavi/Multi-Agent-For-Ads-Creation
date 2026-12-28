@@ -45,10 +45,14 @@ structural and visual benchmarks were captured.
   - **Template step** — 5 presets (Volt Drop, Editorial, Midnight, Citrus Pop, Swiss Grid),
     live canvas preview with play/pause and SKU switching, hook/benefit/CTA copy, offer badge
     mode, brand colors, accent swatches, optional logo upload, 9:16 / 4:5, 6/8/10s, toggles.
-  - **Render & review step** — parallel real-time recording (up to 3 SKUs) at 1080p, 30fps,
-    H.264/AAC MP4 where supported (WebM fallback), synthesized WebAudio music beds per preset,
-    live progress, per-reel video playback from the actual recorded Blob, approve/reject,
-    download, publish, delete. Renders persist in IndexedDB across refreshes.
+  - **Render & review step** — parallel real 30 fps H.264/AAC MP4 encoding (up to 3 SKUs) at
+    1080×1920 / 1080×1350. Chrome/Edge use an offline WebCodecs `VideoEncoder`/`AudioEncoder`
+    pipeline with an `OfflineAudioContext` music bed and fast-start `mp4-muxer` container (software
+    H.264 High profile, `yuv420p` limited range, exact frame count and duration, faster than
+    realtime); browsers without that path fall back to realtime Canvas + `MediaRecorder` capture
+    (WebM fallback). Scenes are joined by a vertical push transition with persistent brand chrome,
+    live progress, per-reel playback from the actual encoded Blob, approve/reject, download,
+    publish, delete. Renders persist in IndexedDB across refreshes.
   - **Publish & export step** — publish approved reels to public HTTPS URLs via backend,
     download approved MP4s, export a Meta catalog feed CSV with `video[0].url` + `image_link`
     validation, and a render library table showing why rows are or aren’t feed-ready.
@@ -67,8 +71,10 @@ structural and visual benchmarks were captured.
   account-level analytics; our templates are procedurally generated and English-only.
 - No paid-ad performance data or attribution loop yet; “learn” is represented by the
   approve/reject review and audit insights, not live ROAS optimization.
-- Headless Chrome and some browsers cannot record reliably in background tabs. Video encoding
-  runs in real time on the client (8s reel ≈ 8s render), unlike Hunch’s server farm.
+- Browsers without WebCodecs AAC/H.264 encoding fall back to realtime `MediaRecorder`, which is
+  tab-visibility dependent and can drop frames. The default Chrome/Edge path encodes offline and
+  deterministically (3 × 8s reels in ≈7.6s measured in production), but still uses the visitor’s
+  own device rather than a server render farm like Hunch’s.
 - Account workspaces, team roles, billing and bulk 100+ SKU queuing remain out of scope for the
   free public studio; legacy authenticated API/worker flows are retained for compatibility.
 - Actual customer acquisition still needs real outreach/distribution; the audit form is the

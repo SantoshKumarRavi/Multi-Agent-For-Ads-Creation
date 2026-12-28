@@ -151,6 +151,6 @@ npx --yes vercel@latest deploy --prebuilt --prod
 **Known limits at release**
 
 - Hosting public renders stores the file in Supabase Storage when the Render environment has storage configured, otherwise on local `MEDIA_DIR` disk (not durable on a free Render instance across redeploys). A free Render instance also sleeps between requests. Hosted video links are best-effort, not a CDN — re-publish a reel if its link stops resolving. The backend records the `public_renders` row in PostgreSQL either way.
-- Upload limit for renders is 12 MB; local publish of a ~3.4 MB MP4 took 5–6 s on the dev machine, so allow for cold starts and upload time on production.
+- Render uploads are capped at 9 MB of video bytes (12 MB HTTP body limit); local publish of a ~3.4 MB MP4 took 5–6 s on the dev machine, so allow for cold starts and upload time on production.
 - Browser video encoding is real-time and tab-visibility dependent, as with any `MediaRecorder` pipeline.
 - No real customer lead has been acquired yet; the audit form is a conversion surface, not proof of demand.

@@ -34,8 +34,8 @@ export const configSchema = z.object({
   PIPER_EXECUTABLE: z.string().default(''), PIPER_MODEL_PATH: z.string().default(''),
   GROQ_API_KEY: z.string().default(''), GROQ_WHISPER_MODEL: z.string().default('whisper-large-v3-turbo'),
   FFMPEG_PATH: z.string().default('ffmpeg'), FFPROBE_PATH: z.string().default('ffprobe'),
-  RENDER_WIDTH: z.coerce.number().int().positive().default(720),
-  RENDER_HEIGHT: z.coerce.number().int().positive().default(1280), CAPTION_FONT: z.string().default('Arial'),
+  RENDER_WIDTH: z.coerce.number().int().positive().default(1080),
+  RENDER_HEIGHT: z.coerce.number().int().positive().default(1920), CAPTION_FONT: z.string().default('Arial'),
   RENDER_FPS: z.coerce.number().int().min(15).max(60).default(30),
 });
 export type Config = z.infer<typeof configSchema>;

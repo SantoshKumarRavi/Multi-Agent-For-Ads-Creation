@@ -7,7 +7,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { Client, handle_file } from '@gradio/client';
 import { download } from './network.js';
-import { checked, AmbiguousCall, BeforeSubmissionError, DownloadPending, ProviderBusy, ProviderError, delay, type Calls } from './calls.js';
+import { checked, estimateCost, AmbiguousCall, BeforeSubmissionError, DownloadPending, ProviderBusy, ProviderError, delay, type Calls } from './calls.js';
 import { reportProgress } from './progress.js';
 import type { CallContext } from './calls.js';
 import { Storage } from './storage.js';
@@ -135,7 +135,9 @@ export class Media {
       if(previous?.status==='released') throw new AmbiguousCall('This attempt was rejected and its reservation was released. Start a fresh generation to try again.');
       const limits = await this.budget.snapshot(tenant);
       const insufficient=limits.some(b=>b.remaining_seconds<seconds || b.remaining_credits<this.c.I2V_CREDITS_PER_CALL);
-      if(insufficient && limits.every(b=>Number(b.seconds_reserved)===0)) throw new Error('Insufficient available application video budget. Using cheap motion.');
+      // A cap that is already fully consumed or reserved will not free itself by waiting: fall back
+      // to cheap motion instead of requeueing forever. Only provider-capacity waits are retried.
+      if(insufficient) throw new Error('Insufficient available application video budget. Using cheap motion.');
       throw new ProviderBusy('Waiting for a video generation slot. This shot stays queued and will retry automatically.');
     }
     const output = path.join(await this.folder(tenant,reel),`${shot.id}-i2v-${retry}.mp4`);
@@ -241,6 +243,7 @@ export class Media {
     const dir = await this.folder(tenant,reel); const audio = path.join(dir,`${shot.id}-voice.wav`);
     const transcript = path.join(dir,`${shot.id}-words.json`);
     if (this.c.TTS_PROVIDER === 'piper') {
+      const piperStarted = Date.now();
       await new Promise<void>((resolve,reject) => {
         const process = spawn(this.c.PIPER_EXECUTABLE,['--model',this.c.PIPER_MODEL_PATH,'--output_file',audio],{stdio:['pipe','ignore','pipe']});
         let stderr = ''; process.stderr.on('data',data => { stderr += String(data).slice(0,4096); });
@@ -249,6 +252,11 @@ export class Media {
         process.on('close',code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('Piper failed: '+stderr)); });
         process.stdin.end(shot.plan.voiceOver);
       });
+      // Piper runs locally (no provider HTTP call), but it is still a model invocation: record it
+      // in the AI call ledger with model, units, latency and a $0 local cost so the log is complete.
+      const cost = estimateCost('piper', { characters: shot.plan.voiceOver.length });
+      await this.db.query(`INSERT INTO ai_calls(id,tenant_id,call_key,provider,model,operation,prompt_version,status,attempt,input_units,output_units,duration_ms,cost_usd,cost_source,run_id,job_id,batch_id,reel_id,shot_id,shot_version,graph_node) VALUES($1,$2,$3,'piper',$4,'text_to_speech','unversioned','succeeded',1,$5,'{}',$6,$7,$8,$9,$10,$11,$12,$13,$14,'voice') ON CONFLICT(call_key) DO NOTHING`,
+        [randomUUID(),tenant,`${tenant}:${shot.id}:piper-tts:1`,path.basename(this.c.PIPER_MODEL_PATH||'piper'),JSON.stringify({characters:shot.plan.voiceOver.length}),Date.now()-piperStarted,cost.usd,cost.source,context?.runId||null,context?.jobId||null,context?.batchId||null,reel,shot.id,shot.version]);
     } else {
       const encoded = await this.calls.run({tenant,key:`${shot.id}:tts`,provider:'elevenlabs',model:this.c.ELEVENLABS_MODEL_ID,operation:'text_to_speech',inputUnits:{characters:shot.plan.voiceOver.length},context:{...context,reelId:reel,shotId:shot.id,shotVersion:shot.version,graphNode:'voice'}},async()=>{
         const r = await checked(await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.c.ELEVENLABS_VOICE_ID)}`,{method:'POST',headers:{'xi-api-key':this.c.ELEVENLABS_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({text:shot.plan.voiceOver,model_id:this.c.ELEVENLABS_MODEL_ID}),signal:AbortSignal.timeout(60000)}));
@@ -272,18 +280,20 @@ export class Media {
     const dir = await this.folder(tenant,reel); const output = path.join(dir,`${shot.id}-composed.mp4`);
     const templateFlow=!!shot.plan?.template&&typeof shot.plan.template==='object'&&['brandName','logoUrl','brandColor','benefitLine'].some(key=>Object.hasOwn(shot.plan.template,key));
     if (this.c.LOCAL_DEMO_MODE === 'true' || templateFlow) {
+      const {RENDER_WIDTH:w,RENDER_HEIGHT:h}=this.c;
       const template=shot.plan.template||{};
       const clean=(x:string)=>x.replace(/[{}\\\r]/g,' ').replace(/\n/g,'\\N').slice(0,240);
-      const margin=Math.round(this.c.RENDER_HEIGHT*0.075);
       const subtitle=path.join(dir,`${shot.id}.ass`);
+      // Subtitle sizes and margins scale with the output height (1080x1920 or 720x1280) so headings
+      // stay proportional on every render resolution.
+      const headingSize=Math.round(h*0.0219), headingMarginV=Math.round(h*0.0898), headingMarginX=Math.round(w*0.0667), headingOutline=Math.max(2,Math.round(h*0.0078));
       const brandHex=/^#[0-9a-fA-F]{6}$/.test(template.brandColor||'')?template.brandColor:'#657c52';
       const assColor=`&H00${brandHex.slice(5,7)}${brandHex.slice(3,5)}${brandHex.slice(1,3)}`;
-      await writeFile(subtitle,[`[Script Info]`,`ScriptType: v4.00+`,`PlayResX: ${this.c.RENDER_WIDTH}`,`PlayResY: ${this.c.RENDER_HEIGHT}`,
+      await writeFile(subtitle,[`[Script Info]`,`ScriptType: v4.00+`,`PlayResX: ${w}`,`PlayResY: ${h}`,
         `[V4+ Styles]`,`Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding`,
-        `Style: Heading,${this.c.CAPTION_FONT},28,${assColor},&H000000FF,&H00FDFDF8,&H00FDFDF8,-1,0,0,0,100,100,0,0,3,10,0,2,48,48,115,1`,
+        `Style: Heading,${this.c.CAPTION_FONT},${headingSize},${assColor},&H000000FF,&H00FDFDF8,&H00FDFDF8,-1,0,0,0,100,100,0,0,3,${headingOutline},0,2,${headingMarginX},${headingMarginX},${headingMarginV},1`,
         `[Events]`,`Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`,
         `Dialogue: 0,${stamp(0)},${stamp(shot.plan.durationSeconds)},Heading,,0,0,0,,${clean(shot.plan.onScreenText)}`].join('\n'),'utf8');
-      const {RENDER_WIDTH:w,RENDER_HEIGHT:h}=this.c;
       let logoPath='';
       if(typeof template.logoUrl==='string'&&template.logoUrl.trim()) {
         const logoBytes=await download(template.logoUrl.trim(),5*1024*1024);
@@ -295,7 +305,7 @@ export class Media {
       const args=['-y','-i',visual];
       if(logoPath) args.push('-loop','1','-i',logoPath,'-filter_complex',`[0:v]${baseFilter}[base];[1:v]format=rgba[logo];[base][logo]overlay=W-w-44:44:shortest=1,format=yuv420p[out]`,'-map','[out]');
       else args.push('-vf',`${baseFilter},format=yuv420p`);
-      args.push('-an','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast',output);
+      args.push('-an','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast','-crf','21','-pix_fmt','yuv420p',output);
       await run(this.c.FFMPEG_PATH,args,{timeout:240000,maxBuffer:1024*1024});
       return output;
     }
@@ -315,10 +325,16 @@ export class Media {
         ? [`Dialogue: 0,${stamp(start)},${stamp(end)},Caption,,0,0,0,,${clean(word.word)}`] : [];
     });
     const margin = Math.round(this.c.RENDER_HEIGHT * 0.075);
-    const lines = [`[Script Info]`,`ScriptType: v4.00+`,`PlayResX: ${this.c.RENDER_WIDTH}`,`PlayResY: ${this.c.RENDER_HEIGHT}`,
+    // Caption and heading typography is derived from the output height so 1080x1920 renders keep
+    // the same visual proportions as the earlier 720x1280 previews.
+    const {RENDER_WIDTH:captionWidth,RENDER_HEIGHT:captionHeight}=this.c;
+    const captionSize=Math.round(captionHeight*0.0375), headingSize=Math.round(captionHeight*0.0297);
+    const captionOutline=Math.max(2,Math.round(captionHeight*0.00234));
+    const captionMarginX=Math.round(captionWidth*0.0556), headingMarginX=Math.round(captionWidth*0.0625), headingMarginV=Math.round(captionHeight*0.0742);
+    const lines = [`[Script Info]`,`ScriptType: v4.00+`,`PlayResX: ${captionWidth}`,`PlayResY: ${captionHeight}`,
       `[V4+ Styles]`,`Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding`,
-      `Style: Caption,${this.c.CAPTION_FONT},48,&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,40,40,${margin * 2},1`,
-      `Style: Heading,${this.c.CAPTION_FONT},38,&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,8,45,45,95,1`,
+      `Style: Caption,${this.c.CAPTION_FONT},${captionSize},&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,${captionOutline},1,2,${captionMarginX},${captionMarginX},${margin * 2},1`,
+      `Style: Heading,${this.c.CAPTION_FONT},${headingSize},&H00FFFFFF,&H000000FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,${captionOutline},1,8,${headingMarginX},${headingMarginX},${headingMarginV},1`,
       `[Events]`,`Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`,
       `Dialogue: 0,${stamp(0)},${stamp(shot.plan.durationSeconds)},Heading,,0,0,0,,${clean(shot.plan.onScreenText)}`,
       ...captions];
@@ -327,7 +343,7 @@ export class Media {
     await reportProgress(this.db,tenant,shot.id,'composition','Rendering the shot with narration, captions and the music bed.');
     await run(this.c.FFMPEG_PATH,['-y','-i',visual,'-i',audio,'-f','lavfi','-i',`sine=frequency=220:sample_rate=44100:duration=${shot.plan.durationSeconds}`,
       '-filter_complex',`[0:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0xf0f1eb,fps=${this.c.RENDER_FPS},tpad=stop_mode=clone:stop_duration=${duration},subtitles=filename='${quote(subtitle)}',format=yuv420p[v];[2:a]volume=0.015,afade=t=in:d=0.4,afade=t=out:st=${Math.max(0,shot.plan.durationSeconds-0.5)}:d=0.5[m];[1:a]atempo=${rate.toFixed(5)},apad,volume=1.0[a];[a][m]amix=inputs=2:duration=first:normalize=0[mix]`,
-      '-map','[v]','-map','[mix]','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast','-c:a','aac','-ar','44100','-ac','2',output],{timeout:300000,maxBuffer:1024*1024});
+      '-map','[v]','-map','[mix]','-t',String(shot.plan.durationSeconds),'-c:v','libx264','-preset','veryfast','-crf','21','-pix_fmt','yuv420p','-c:a','aac','-ar','44100','-ac','2',output],{timeout:300000,maxBuffer:1024*1024});
     return output;
   }
   // Join the rendered shots in storyboard order to create the final reel file.

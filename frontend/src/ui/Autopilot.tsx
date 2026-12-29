@@ -410,7 +410,7 @@ export default function Autopilot({ onHome, onAudit }: Props) {
                       <td>{log.input_units ?? '—'}</td>
                       <td>{log.output_units ?? '—'}</td>
                       <td>{ms(log.duration_ms)}</td>
-                      <td>{money(log.cost_usd)}</td>
+                      <td>{money(log.cost_usd)}{log.cost_source && <small>{String(log.cost_source).replaceAll('_', ' ')}</small>}</td>
                     </tr>
                   ))}
                   {(!data?.logs || data.logs.length === 0) && <tr><td colSpan={9} className="ap-empty-cell">No AI calls recorded yet. Run a batch to see Planner, Director, Budget, Maker and Critic calls here.</td></tr>}

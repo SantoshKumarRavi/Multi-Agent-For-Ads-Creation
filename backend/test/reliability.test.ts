@@ -203,6 +203,23 @@ test('429 retries are capped and successful calls are reused',async()=>{
     await assert.rejects(()=>calls.run({...spec,key:'timeout'},async()=>{submits++;return {value:{ok:true}};}),AmbiguousCall); assert.equal(submits,1);
   } finally {await f.db.close();}
 });
+// Audit test: every provider call row carries model, units, latency and an explicit cost estimate.
+test('provider calls record model, units, latency and explicit cost estimates',async()=>{
+  const f=await fixture(); try {
+    const user=await f.user('cost_brand'); const calls=new Calls(f.db,f.config,async()=>{});
+    await calls.run({tenant:user.tenant_id,key:'gemini-call',provider:'gemini',model:'gemini-3.5-flash-lite',operation:'planner',inputUnits:{products:5}},async()=>({value:{ok:true},outputUnits:{tokens:12}}));
+    await calls.run({tenant:user.tenant_id,key:'hf-call',provider:'huggingface',model:'wan-i2v',operation:'image_to_video',inputUnits:{seconds:3.5}},async()=>({value:{ok:true},outputUnits:{seconds:3.5}}));
+    await assert.rejects(()=>calls.run({tenant:user.tenant_id,key:'groq-call',provider:'groq',model:'whisper-large-v3-turbo',operation:'transcription',inputUnits:{audio_bytes:10},safeRetry:true},async()=>{throw new ProviderError('bad request',400);}),/bad request/);
+    const rows=await f.db.query('SELECT call_key,status,model,input_units,output_units,duration_ms,cost_usd,cost_source FROM ai_calls WHERE tenant_id=$1 ORDER BY call_key',[user.tenant_id]);
+    assert.equal(rows.length,3);
+    for (const row of rows) {
+      assert.equal(Number(row.cost_usd),0);
+      assert.ok(['free_tier','free_tier_zerogpu'].includes(row.cost_source));
+      assert.ok(row.model && row.input_units && row.output_units!==undefined && Number(row.duration_ms)>=0);
+    }
+    assert.equal(rows.find(r=>r.call_key.endsWith('groq-call:1')).status,'failed');
+  } finally {await f.db.close();}
+});
 // Replay test: interrupted workflow work reuses stored selection and completed shots instead of regenerating them.
 test('LangGraph replay retains completed product selection and shot assets',async()=>{
   const f=await fixture(); try {
@@ -235,6 +252,47 @@ test('LangGraph replay retains completed product selection and shot assets',asyn
     await graph.reel(user.tenant_id,batch,reel);
     const current=await f.db.query('SELECT DISTINCT ON (ordinal) ordinal,asset_id,plan FROM shots WHERE reel_id=$1 ORDER BY ordinal,version DESC',[reel]);
     assert.equal(current[0].asset_id,before[0].asset_id);assert.notEqual(current[1].asset_id,before[1].asset_id);assert.equal(current[2].asset_id,before[2].asset_id);assert.equal(current[1].plan.onScreenText,'Revised');
+  } finally {await f.db.close();}
+});
+// Critic drift contract: a generated hero clip that drifts from the source photo is retried once
+// with a new seed and, if it still fails, falls back to source-photo motion instead of passing.
+test('critic drift retries once with a new seed then falls back to source-photo motion',async()=>{
+  const f=await fixture({GEMINI_API_KEY:'test-key',GROQ_API_KEY:'test-key',TTS_PROVIDER:'piper',PIPER_EXECUTABLE:'piper',PIPER_MODEL_PATH:'voice.onnx',HF_SPACE_ID:'space',HF_SPACE_URL:'https://example.hf.space',HF_GRADIO_API_NAME:'/generate_video',HF_SCHEMA_VERIFIED:'true'});
+  try {
+    const user=await f.user('critic_fallback'),cat=new Catalog(f.db);
+    const csv='id,title,price,image_url,currency\n'+Array.from({length:5},(_,i)=>`${i},Sunglasses ${i},50,https://example.com/${i}.jpg,USD`).join('\n');
+    const catalog=await cat.csv(user.tenant_id,csv,'test');
+    const products=await f.db.query('SELECT id FROM products WHERE catalog_id=$1 AND tenant_id=$2 ORDER BY id',[catalog.id,user.tenant_id]);
+    const batch=randomUUID();
+    await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key,product_ids,video_model) VALUES($1,$2,$3,$4,$5,$6)',[batch,user.tenant_id,catalog.id,'critic-fallback',JSON.stringify(products.map(p=>p.id)),'huggingface']);
+    const genuineAttempts:number[]=[],criticAttempts:number[]=[]; let cheapCalls=0;
+    const fakeAgents:any={
+      director:async()=>({shots:[{type:'hook',durationSeconds:3,visual:'Show sunglasses',onScreenText:'Modern Black Sunnies',voiceOver:'Modern black sunnies'},{type:'hero',durationSeconds:5,visual:'Rotate the sunglasses',onScreenText:'UV400 Protection',voiceOver:'Built with UV400 protection'},{type:'cta',durationSeconds:4,visual:'Show sunglasses again',onScreenText:'Shop now',voiceOver:'Shop the collection today'}]}),
+      reviewClaims:async()=>({review:{verdict:'pass',findings:[1,2,3].map(ordinal=>({ordinal,status:'supported',issue:''})),summary:'ok'},toolCalls:[{name:'get_product_facts',arguments:{},status:'succeeded',durationMs:1},{name:'get_shot_plans',arguments:{},status:'succeeded',durationMs:1}]}),
+      refineShots:async()=>{throw new Error('refineShots must not be called when the claims review passes');},
+      budget:async(_t:string,_r:string,{shots}:any)=>({decisions:shots.map((s:any)=>({ordinal:s.ordinal,mode:s.plan.type==='hero'?'video':'cheap_motion',reason:s.plan.type==='hero'?'Hero motion matters most':'Still photo motion is enough'}))}),
+    };
+    const fakeMedia:any={
+      source:async()=>'/source.jpg',materialize:async(v:string)=>v,
+      genuine:async(_t:string,_r:string,_s:any,_src:string,attempt:number)=>{genuineAttempts.push(attempt);return `/generated-${attempt}.mp4`;},
+      critic:async(_t:string,_r:string,_s:any,_p:any,_src:string,_v:any,attempt:number)=>{criticAttempts.push(attempt);return {verdict:'fail',confidence:0.99,explanation:'The product colour changed from black to red.',colour:'Red frame instead of black',shape:'matches',logo:'N/A',text:'N/A'};},
+      cheap:async()=>{cheapCalls++;},
+      composeShot:async(_t:string,_r:string,s:any)=>`/${s.id}.mp4`,
+      asset:async(t:string,r:string,s:string|null,kind:string,file:string)=>{const id=randomUUID();await f.db.query('INSERT INTO assets(id,tenant_id,reel_id,shot_id,kind,path,checksum,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[id,t,r,s,kind,file,'sha','{}']);return id;},
+      assemble:async()=>'/reel.mp4',
+    };
+    const graph=new Workflow(f.db,f.config,fakeAgents,new Budget(f.db,f.config),fakeMedia);
+    await graph.batch(user.tenant_id,batch);
+    const [reel]=await f.db.query('SELECT id FROM reels WHERE batch_id=$1 ORDER BY rank LIMIT 1',[batch]);
+    await graph.reel(user.tenant_id,batch,reel.id);
+    assert.deepEqual(genuineAttempts,[0,1]);assert.deepEqual(criticAttempts,[0,1]);assert.equal(cheapCalls,3);
+    const [hero]=await f.db.query('SELECT id,actual_mode,critic,status FROM shots WHERE reel_id=$1 AND ordinal=2',[reel.id]);
+    assert.equal(hero.status,'complete');assert.equal(hero.actual_mode,'cheap_motion');
+    assert.match(hero.critic.warning,/^Critic fail: The product colour changed/);assert.equal(hero.critic.result.verdict,'fail');
+    const [fallback]=await f.db.query("SELECT message FROM shot_events WHERE shot_id=$1 AND stage='fallback'",[hero.id]);
+    assert.match(fallback.message,/^Critic fail:/);
+    const [savedReel]=await f.db.query('SELECT status,asset_id FROM reels WHERE id=$1',[reel.id]);
+    assert.equal(savedReel.status,'complete');assert.ok(savedReel.asset_id);
   } finally {await f.db.close();}
 });
 // Hosted template path must render through FFmpeg while every cloud provider switch is off.

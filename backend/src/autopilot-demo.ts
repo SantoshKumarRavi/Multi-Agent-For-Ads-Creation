@@ -25,9 +25,11 @@ async function request(route: string, body?: unknown, raw = false) {
   return data;
 }
 
-const username = process.env.TEST_USER_A_USERNAME;
-const password = process.env.TEST_USER_A_PASSWORD;
-if (!username || !password) throw new Error('Set TEST_USER_A_USERNAME / TEST_USER_A_PASSWORD in backend/.env');
+// Defaults to Brand A; set DEMO_BRAND=B..J to run the evidence batch under another seeded brand.
+const brand = (process.env.DEMO_BRAND || 'A').toUpperCase();
+const username = process.env[`TEST_USER_${brand}_USERNAME`];
+const password = process.env[`TEST_USER_${brand}_PASSWORD`];
+if (!username || !password) throw new Error(`Set TEST_USER_${brand}_USERNAME / TEST_USER_${brand}_PASSWORD in backend/.env`);
 await request('/login', { username, password });
 const me = await request('/me');
 console.log('Signed in as', username, '· tenant', me.tenant_id);

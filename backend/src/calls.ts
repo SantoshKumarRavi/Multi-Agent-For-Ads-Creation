@@ -24,6 +24,23 @@ export async function checked(response: Response) {
   }
   return response;
 }
+// Cost ledger: the configured providers run on free tiers or local open-source binaries, so every
+// call records an explicit USD estimate and its source instead of leaving cost null/unavailable.
+export function estimateCost(provider: string, inputUnits: Record<string, any> = {}): { usd: number; source: string } {
+  switch (provider) {
+    case 'piper': return { usd: 0, source: 'local_open_source' };
+    case 'huggingface': return { usd: 0, source: 'free_tier_zerogpu' };
+    case 'elevenlabs': {
+      // Free tier covers 10k characters/month; above that, estimate the standard pay-as-you-go rate.
+      const characters = Number(inputUnits.characters) || 0;
+      return characters > 10000 ? { usd: Number(((characters - 10000) / 1000 * 0.15).toFixed(4)), source: 'estimated_paid_elevenlabs' } : { usd: 0, source: 'free_tier' };
+    }
+    case 'gemini':
+    case 'groq':
+    case 'openrouter':
+    default: return { usd: 0, source: 'free_tier' };
+  }
+}
 export type CallContext = { runId?: string; jobId?: string; batchId?: string; reelId?: string; shotId?: string; shotVersion?: number; graphNode?: string; agentName?: string; promptHash?: string };
 export type CallSpec = { tenant: string; key: string; provider: string; model: string; operation: string; inputUnits?: object; promptVersion?: string; safeRetry?: boolean; resumeSubmitted?: boolean; context?: CallContext };
 // Provider-call ledger instantiated once at startup and shared by every AI/media adapter.
@@ -83,8 +100,9 @@ export class Calls {
           await this.db.query('UPDATE ai_calls SET request_id=$1 WHERE id=$2',[value,id]);
           requestId = value;
         } });
-        await this.db.query(`UPDATE ai_calls SET status='succeeded',duration_ms=$1,response=$2,output_units=$3,request_id=$4 WHERE id=$5`,
-          [Date.now()-start,JSON.stringify(result.value),JSON.stringify(result.outputUnits || {}),result.requestId || null,id]);
+        const cost = estimateCost(spec.provider, (spec.inputUnits || {}) as Record<string, any>);
+        await this.db.query(`UPDATE ai_calls SET status='succeeded',duration_ms=$1,response=$2,output_units=$3,request_id=$4,cost_usd=$5,cost_source=$6 WHERE id=$7`,
+          [Date.now()-start,JSON.stringify(result.value),JSON.stringify(result.outputUnits || {}),result.requestId || null,cost.usd,cost.source,id]);
         return result.value;
       } catch (error) {
         if (spec.resumeSubmitted && requestId && (error instanceof ProviderBusy || error instanceof DownloadPending)) throw error;
@@ -97,8 +115,9 @@ export class Calls {
         const canRetry = attempt < this.config.PROVIDER_MAX_ATTEMPTS && (e instanceof BeforeSubmissionError || rejected || (spec.safeRetry && e instanceof ProviderError && e.status >= 500)) && (!(e instanceof ProviderError) || e.retryAfterMs<=60000);
         const ambiguous = !(e instanceof ProviderError) && !(e instanceof BeforeSubmissionError) && !spec.safeRetry;
         const message=e.message.replace(/[A-Za-z0-9+/=]{160,}/g,'[binary data omitted]').slice(0,1000);
-        await this.db.query('UPDATE ai_calls SET status=$1,duration_ms=$2,error=$3 WHERE id=$4',
-          [ambiguous ? 'uncertain' : canRetry ? 'retryable' : 'failed', Date.now()-start,message,id]);
+        const failedCost = estimateCost(spec.provider, (spec.inputUnits || {}) as Record<string, any>);
+        await this.db.query('UPDATE ai_calls SET status=$1,duration_ms=$2,error=$3,cost_usd=$4,cost_source=$5 WHERE id=$6',
+          [ambiguous ? 'uncertain' : canRetry ? 'retryable' : 'failed', Date.now()-start,message,failedCost.usd,failedCost.source,id]);
         if (canRetry) {
           const wait = Math.max(e instanceof ProviderError ? e.retryAfterMs : 0, 1000 * 2**(attempt-1) + Math.floor(Math.random()*250));
           // A long Retry-After leaves work visible for a person instead of holding a worker indefinitely.

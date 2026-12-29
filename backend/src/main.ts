@@ -242,7 +242,7 @@ class Api {
         const jobs = await db.query(`SELECT j.id,j.batch_id,j.reel_id,j.kind,
           CASE WHEN j.status='needs_person' AND EXISTS(SELECT 1 FROM reels r WHERE r.id=j.reel_id AND r.tenant_id=j.tenant_id AND r.status='complete') THEN 'superseded' ELSE j.status END AS status,
           j.attempts,j.error FROM jobs j WHERE j.tenant_id=$1 ORDER BY j.created_at DESC`,[user.tenant_id]);
-        const logs = await db.query('SELECT provider,model,operation,status,attempt,input_units,output_units,duration_ms,cost_usd,cost_source,error,created_at,trace_id,run_id,job_id,batch_id,reel_id,shot_id,shot_version,graph_node,agent_name,prompt_version,prompt_hash FROM ai_calls WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 100',[user.tenant_id]);
+        const logs = await db.query('SELECT provider,model,operation,status,attempt,input_units,output_units,duration_ms,cost_usd,cost_source,error,created_at,trace_id,run_id,job_id,batch_id,reel_id,shot_id,shot_version,graph_node,agent_name,prompt_version,prompt_hash FROM ai_calls WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 300',[user.tenant_id]);
         for (const batch of batches) {
           const batchReels = reels.filter(r => r.batch_id === batch.id);
           const finished = batchReels.filter(r => r.status === 'complete');

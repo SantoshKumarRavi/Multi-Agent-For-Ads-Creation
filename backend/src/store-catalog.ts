@@ -90,6 +90,62 @@ export async function readShopifyCatalog(shop: string, token: string) {
   return { source: `shopify:${hostname}`, rows: rows.slice(0, 100) };
 }
 
+// Shopify's public mock.shop demo storefront: no API key, real GraphQL products with tags and
+// prices. Normalized into the same product rows as the authenticated Shopify CSV importer.
+const mockShopPage = z.object({
+  data: z.object({
+    products: z.object({
+      nodes: z.array(z.object({
+        id: z.string(), title: z.string(), handle: z.string().optional(), description: z.string().nullable().optional(),
+        vendor: z.string().optional(), productType: z.string().nullable().optional(), tags: z.array(z.string()).default([]),
+        createdAt: z.string().nullable().optional(), featuredImage: z.object({ url: z.string() }).nullable().optional(),
+        variants: z.object({ nodes: z.array(z.object({
+          price: z.object({ amount: z.string(), currencyCode: currency }),
+          compareAtPrice: z.object({ amount: z.string(), currencyCode: currency }).nullable().optional(),
+          availableForSale: z.boolean().optional(),
+        })) }),
+      })),
+    }),
+  }),
+  errors: z.array(z.unknown()).optional(),
+});
+
+export async function readMockShopCatalog(search = '') {
+  const query = `query MockShop($q: String) {
+    products(first: 24, query: $q) {
+      nodes { id title handle description vendor productType tags createdAt featuredImage { url }
+        variants(first: 1) { nodes { price { amount currencyCode } compareAtPrice { amount currencyCode } availableForSale } } }
+    }
+  }`;
+  const response = await fetch('https://mock.shop/api', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables: { q: search.trim() || null } }),
+    signal: AbortSignal.timeout(20_000), redirect: 'error',
+  });
+  if (!response.ok) throw new HttpException(`mock.shop returned HTTP ${response.status}.`, 502);
+  const parsed = mockShopPage.safeParse(await response.json().catch(() => null));
+  if (!parsed.success || parsed.data.errors?.length) throw new HttpException('mock.shop returned an unexpected catalog response.', 502);
+  const rows = [];
+  for (const product of parsed.data.data.products.nodes) {
+    const variant = product.variants.nodes[0];
+    const image = product.featuredImage?.url;
+    const amount = variant?.price.amount;
+    if (!variant || !image || !publicImage.safeParse(image).success || !amount || !price.safeParse(amount).success) continue;
+    const compareRaw = variant.compareAtPrice?.amount;
+    const current = Number(amount);
+    const compare = compareRaw && price.safeParse(compareRaw).success && Number(compareRaw) > current ? Number(compareRaw) : null;
+    rows.push({
+      source_id: `mock.shop:${product.id}`, title: product.title.slice(0, 200), price: current, currency: variant.price.currencyCode,
+      image_url: image, tags: product.tags.slice(0, 12),
+      compare_at_price: compare, created_at: product.createdAt ?? null,
+      description: `${product.vendor ? product.vendor + ' · ' : ''}${product.productType ? product.productType + ' · ' : ''}${(product.description || '').replace(/<[^>]*>/g, ' ').trim()}`.slice(0, 1000),
+      available: variant.availableForSale !== false,
+    });
+  }
+  if (rows.length < 5) throw new HttpException('mock.shop returned fewer than five renderable products. Try again shortly.', 502);
+  return { source: 'mock.shop', rows: rows.slice(0, 48) };
+}
+
 function wooBase(value: string) {
   try {
     const url = new URL(value);

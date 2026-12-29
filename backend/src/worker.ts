@@ -16,7 +16,16 @@ export class Worker {
   private id = randomUUID();
   constructor(private db: Database,private c: Config,private graph: Workflow) {}
   // main.ts starts polling after startup checks; tick immediately, then poll every 1.5 seconds.
-  start() { if (this.c.WORKER_ENABLED !== 'true') return; this.running = true; this.timer = setInterval(() => void this.tick(),1500); void this.tick(); }
+  start() {
+    if (this.c.WORKER_ENABLED !== 'true') return;
+    // A deployment that is not allowed to make live provider calls must never claim queued jobs:
+    // it would fail work that another authorized worker (sharing the same database) can process.
+    if (this.c.LIVE_PROVIDER_CALLS_ENABLED !== 'true' || this.c.FREE_TIER_CONFIRMED !== 'true') {
+      appLog.warn('worker.skipped', { reason: 'live_provider_calls_disabled' });
+      return;
+    }
+    this.running = true; this.timer = setInterval(() => void this.tick(),1500); void this.tick();
+  }
   // Stop future polling during graceful server shutdown.
   stop() { this.running = false; if (this.timer) clearInterval(this.timer); }
   // Atomically claim a queued/expired job, renew a lease while running, invoke a graph, and record outcomes.

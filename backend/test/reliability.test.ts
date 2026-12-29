@@ -138,6 +138,28 @@ test('worker requeues capacity waits and preserves the unfinished shot',async()=
     assert.equal((await f.db.query('SELECT status FROM reels WHERE id=$1',[reel]))[0].status,'waiting_provider');
   } finally {worker?.stop();await f.db.close();}
 });
+// A worker that is not allowed to make live provider calls must stay idle instead of claiming jobs
+// (two deployments can share one database; the disabled one must never fail authorized work).
+test('worker without live provider access never claims queued jobs',async()=>{
+  const f=await fixture({WORKER_ENABLED:'true',LIVE_PROVIDER_CALLS_ENABLED:'false'});
+  let worker:Worker|undefined;
+  try {
+    const user=await f.user('idle_brand'),catalog=new Catalog(f.db);
+    const imported=await catalog.csv(user.tenant_id,'id,title,price,image_url,currency\n1,Product,2,https://example.com/a.jpg,USD','idle');
+    const [product]=await f.db.query('SELECT id FROM products WHERE catalog_id=$1',[imported.id]);
+    const batch=randomUUID(),reel=randomUUID(),job=randomUUID();
+    await f.db.query('INSERT INTO batches(id,tenant_id,catalog_id,idempotency_key) VALUES($1,$2,$3,$4)',[batch,user.tenant_id,imported.id,'idle']);
+    await f.db.query("INSERT INTO reels(id,tenant_id,batch_id,product_id,rank,selection) VALUES($1,$2,$3,$4,1,'{}')",[reel,user.tenant_id,batch,product.id]);
+    await f.db.query("INSERT INTO jobs(id,tenant_id,batch_id,reel_id,kind) VALUES($1,$2,$3,$4,'reel')",[job,user.tenant_id,batch,reel]);
+    let ran=0;
+    worker=new Worker(f.db,f.config,{reel:async()=>{ran++;}} as any);
+    worker.start();
+    await new Promise(resolve=>setTimeout(resolve,300));
+    const [row]=await f.db.query('SELECT status,attempts,locked_by FROM jobs WHERE id=$1',[job]);
+    assert.equal(ran,0);
+    assert.deepEqual(row,{status:'queued',attempts:0,locked_by:null});
+  } finally {worker?.stop();await f.db.close();}
+});
 // Pre-submission failures can retry because the provider could not have started an untracked generation.
 test('connection errors before submission retry safely and do not create uncertain calls',async()=>{
   const f=await fixture();try{

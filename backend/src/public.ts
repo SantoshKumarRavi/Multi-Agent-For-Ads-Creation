@@ -262,6 +262,38 @@ export async function fetchCatalogFromUrl(raw: string): Promise<{ products: Publ
   throw new PublicFetchError('That URL did not return a JSON or CSV catalog. Try the store root URL or its Shopify CSV export.', 422);
 }
 
+// Free, keyless fallback narration for the browser studio's MP4 audio mix. Google Translate's
+// public TTS endpoint needs no credentials; we proxy it server-side so the browser has no CORS or
+// key exposure. Responses are cached in memory and requests are capped to short voice-over lines.
+const speechCache = new Map<string, Buffer>();
+
+export async function synthesizeSpeech(rawText: string, rawLang = 'en'): Promise<Buffer> {
+  const text = rawText.replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (!text) throw new PublicFetchError('Text is required for narration.', 400);
+  const lang = /^[a-z]{2}$/.test(rawLang) ? rawLang : 'en';
+  const key = `${lang}:${text}`;
+  const cached = speechCache.get(key);
+  if (cached) return cached;
+  let lastError: unknown;
+  for (const host of ['translate.google.com', 'translate.google.co.in']) {
+    try {
+      const url = `https://${host}/translate_tts?ie=UTF-8&client=tw-ob&tl=${lang}&q=${encodeURIComponent(text)}`;
+      const response = await fetch(url, {
+        headers: { 'User-Agent': USER_AGENT, Accept: 'audio/mpeg,*/*;q=0.5' },
+        redirect: 'error', signal: AbortSignal.timeout(15000),
+      });
+      const type = (response.headers.get('content-type') || '').toLowerCase();
+      if (!response.ok || !type.startsWith('audio/')) { lastError = new Error(`TTS HTTP ${response.status}`); continue; }
+      const audio = Buffer.from(await response.arrayBuffer());
+      if (audio.length < 512 || audio.length > 2_000_000) { lastError = new Error('TTS audio size out of range'); continue; }
+      if (speechCache.size >= 200) speechCache.delete(speechCache.keys().next().value as string);
+      speechCache.set(key, audio);
+      return audio;
+    } catch (error) { lastError = error; }
+  }
+  throw new PublicFetchError(`Narration provider unavailable${lastError instanceof Error ? `: ${lastError.message}` : ''}.`, 502);
+}
+
 // Proxy catalog images so browser canvas rendering never gets tainted by missing CORS headers.
 export async function fetchRemoteImage(raw: string): Promise<{ bytes: Buffer; contentType: string }> {
   const fetched = await fetchPublicResource(raw, { maxBytes: 6_000_000, accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.5' });

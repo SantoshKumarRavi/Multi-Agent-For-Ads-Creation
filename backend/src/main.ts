@@ -8,7 +8,7 @@ import { z, ZodError } from 'zod';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { fetchCatalogFromUrl, fetchRemoteImage, PublicFetchError } from './public.js';
+import { fetchCatalogFromUrl, fetchRemoteImage, PublicFetchError, synthesizeSpeech } from './public.js';
 import { loadConfig, readiness } from './config.js';
 import { Database } from './database.js';
 import { Auth, digest } from './auth.js';
@@ -72,7 +72,7 @@ class Api {
       const body = req.body ?? {};
       const send = (data: unknown) => res.json(data);
       // Health and login/register are the only routes handled before resolving an existing authenticated session.
-      if (method === 'GET' && route === '/health') return send({ok:true, release:'2026-12-27-public-studio', readiness:readiness(config), capabilities:{publicStudio:true, publicRenderHosting:true, publicCatalogImport:true, publicImageProxy:true, leads:true, mediaStorage:media.storage.enabled}});
+      if (method === 'GET' && route === '/health') return send({ok:true, release:'2026-12-29-autopilot', readiness:readiness(config), capabilities:{publicStudio:true, publicRenderHosting:true, publicCatalogImport:true, publicImageProxy:true, leads:true, narration:true, mockShopImport:true, autopilotAgents:true, mediaStorage:media.storage.enabled}});
       // Public studio routes: catalog URL import, CORS-safe image proxy, lead capture, and rendered video hosting.
       if (method === 'POST' && route === '/leads') {
         limitPublic('leads', req, 20, 3600000);
@@ -96,6 +96,20 @@ class Api {
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
           [id, reference, p.name, p.email.toLowerCase(), p.storeUrl || null, p.goal || null, p.message || null, p.source, p.skuCount, p.catalogCsv ?? null, auditText, studioText, digest(req.ip || 'unknown')]);
         return send({ok:true, id, reference});
+      }
+      if (method === 'GET' && route === '/public/tts') {
+        limitPublic('tts', req, 120, 3600000);
+        const text = typeof req.query.text === 'string' ? req.query.text : '';
+        const lang = typeof req.query.lang === 'string' ? req.query.lang : 'en';
+        try {
+          const audio = await synthesizeSpeech(text, lang);
+          res.setHeader('Content-Type', 'audio/mpeg');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          return res.send(audio);
+        } catch (error) {
+          if (error instanceof PublicFetchError) throw new HttpException(error.message, error.status);
+          throw error;
+        }
       }
       if (method === 'POST' && route === '/public/catalog/import-url') {
         limitPublic('catalog-import', req, 30, 3600000);
@@ -240,6 +254,10 @@ class Api {
       }
       // Import/catalog routes call Catalog and always scope database reads to the authenticated tenant.
       if (method === 'POST' && route === '/catalog/mock') return send(await catalog.mock(user.tenant_id,'default'));
+      if (method === 'POST' && route === '/catalog/mock-shop') {
+        const p = z.object({ search: z.string().trim().max(80).default('') }).parse(body);
+        return send(await catalog.mockShop(user.tenant_id, p.search));
+      }
       if (method === 'POST' && route === '/catalog/csv') { const p=z.object({csv:z.string().max(2000000),name:z.string().min(1).max(100)}).parse(body); return send(await catalog.csv(user.tenant_id,p.csv,p.name)); }
       if (method === 'POST' && /^\/catalog\/[a-f0-9-]+\/sync$/.test(route)) {
         const catalogId=idSchema.parse(route.split('/')[2]);

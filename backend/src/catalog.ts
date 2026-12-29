@@ -4,6 +4,7 @@ import { HttpException } from '@nestjs/common';
 import { z } from 'zod';
 import { digest } from './auth.js';
 import type { Database } from './database.js';
+import { readMockShopCatalog } from './store-catalog.js';
 
 const productSchema = z.object({ source_id: z.string().min(1).max(300), title: z.string().min(1).max(200),
   price: z.coerce.number().finite().min(0).max(999999999), currency: z.string().regex(/^[A-Z]{3}$/),
@@ -125,5 +126,10 @@ export class Catalog {
   async mock(tenant: string, store: keyof typeof stores) {
     if (!(store in stores)) throw new HttpException('Unknown demo store', 400);
     return this.save(tenant,'FORME sample catalog','sample:forme-v1',sampleCatalog);
+  }
+  // Import real products from Shopify's public mock.shop demo storefront (no API key required).
+  async mockShop(tenant: string, search = '') {
+    const imported = await readMockShopCatalog(search);
+    return this.save(tenant, 'mock.shop demo store', imported.source, imported.rows);
   }
 }

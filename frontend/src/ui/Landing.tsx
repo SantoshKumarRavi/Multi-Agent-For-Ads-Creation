@@ -10,7 +10,7 @@ import { loadSavedTemplate, saveTemplate } from '../lib/persist';
 import ReelPreview from './ReelPreview';
 import { useTemplateAssets } from './useTemplateAssets';
 
-type Props = { onOpenStudio: () => void; onAudit: () => void };
+type Props = { onOpenStudio: () => void; onOpenAutopilot: () => void; onAudit: () => void };
 
 function makeConfig(preset: PresetId, overrides: Partial<TemplateConfig> = {}): TemplateConfig {
   return { ...applyPreset(preset, { ...DEFAULT_TEMPLATE, brandName: 'Beardbrand', logoDataUrl: '', duration: 8 }), ...overrides };
@@ -185,7 +185,7 @@ function Faq() {
   );
 }
 
-export default function Landing({ onOpenStudio, onAudit }: Props) {
+export default function Landing({ onOpenStudio, onOpenAutopilot, onAudit }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const heroLeft = HERO_LEFT; const heroCenter = HERO_CENTER; const heroRight = HERO_RIGHT;
   const assetsLeft = useTemplateAssets(DEMO_PRODUCTS[5], heroLeft);
@@ -213,9 +213,11 @@ export default function Landing({ onOpenStudio, onAudit }: Props) {
         <nav className={`nav-links ${menuOpen ? 'open' : ''}`} aria-label="Primary">
           {navLinks.map(link => <a key={link.href} href={link.href} onClick={() => setMenuOpen(false)}>{link.label}</a>)}
           <button type="button" className="btn ghost mobile-only" onClick={() => { setMenuOpen(false); onOpenStudio(); }}>Open studio</button>
+          <button type="button" className="btn ghost mobile-only" onClick={() => { setMenuOpen(false); onOpenAutopilot(); }}>Autopilot workspace</button>
           <button type="button" className="btn accent mobile-only" onClick={() => { setMenuOpen(false); onAudit(); }}>Get Custom Catalog Audit</button>
         </nav>
         <div className="nav-actions">
+          <button type="button" className="btn ghost hide-sm" onClick={onOpenAutopilot}>Autopilot workspace</button>
           <button type="button" className="btn ghost hide-sm" onClick={onOpenStudio}>Open studio</button>
           <button type="button" className="btn dark-green" onClick={onAudit}>Get Custom Catalog Audit</button>
           <button type="button" className="nav-toggle" onClick={() => setMenuOpen(value => !value)} aria-label="Toggle menu" aria-expanded={menuOpen}>
@@ -233,7 +235,8 @@ export default function Landing({ onOpenStudio, onAudit }: Props) {
             <p className="hero-sub">CatalogReels is the zero-friction creative engine for performance teams. Import your catalog, direct a studio-grade template, and render real 1080p DPA &amp; Reels videos right in your browser — in under 30 seconds.</p>
             <div className="hero-actions">
               <button type="button" className="btn accent large" onClick={onOpenStudio}><Play size={17} fill="currentColor" /> Open the Instant Studio</button>
-              <button type="button" className="btn outline large" onClick={onAudit}>Get Custom Catalog Audit <ArrowRight size={17} /></button>
+              <button type="button" className="btn outline large" onClick={onOpenAutopilot}>Run the 5-agent Autopilot <ArrowRight size={17} /></button>
+              <button type="button" className="btn ghost large" onClick={onAudit}>Get Custom Catalog Audit</button>
             </div>
             <ul className="proof-row">
               {PROOF.map(item => <li key={item}><Check size={15} /> {item}</li>)}

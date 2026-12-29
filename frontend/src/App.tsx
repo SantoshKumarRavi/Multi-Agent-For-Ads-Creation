@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import Landing from './ui/Landing';
 import Studio from './ui/Studio';
+import Autopilot from './ui/Autopilot';
 import AuditModal from './ui/AuditModal';
 import { ensureStudioFonts } from './lib/renderer';
 
-type Route = 'landing' | 'studio';
+type Route = 'landing' | 'studio' | 'autopilot';
 
 function readRoute(): Route {
-  return window.location.hash.replace(/^#\/?/, '').toLowerCase().startsWith('studio') ? 'studio' : 'landing';
+  const hash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+  if (hash.startsWith('studio')) return 'studio';
+  if (hash.startsWith('autopilot')) return 'autopilot';
+  return 'landing';
 }
 
 export default function App() {
@@ -32,13 +36,16 @@ export default function App() {
   }, [auditOpen]);
 
   const openStudio = useCallback(() => { window.location.hash = '#/studio'; }, []);
+  const openAutopilot = useCallback(() => { window.location.hash = '#/autopilot'; }, []);
   const openAudit = useCallback(() => setAuditOpen(true), []);
 
   return (
     <>
       {route === 'studio'
         ? <Studio onHome={() => { window.location.hash = '#/'; }} onAudit={openAudit} />
-        : <Landing onOpenStudio={openStudio} onAudit={openAudit} />}
+        : route === 'autopilot'
+          ? <Autopilot onHome={() => { window.location.hash = '#/'; }} onAudit={openAudit} />
+          : <Landing onOpenStudio={openStudio} onOpenAutopilot={openAutopilot} onAudit={openAudit} />}
       {auditOpen && <AuditModal onClose={() => setAuditOpen(false)} onOpenStudio={() => { setAuditOpen(false); openStudio(); }} />}
     </>
   );

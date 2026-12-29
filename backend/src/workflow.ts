@@ -155,15 +155,18 @@ export class Workflow {
         await this.db.query('UPDATE shots SET plan=$1 WHERE id=$2 AND tenant_id=$3',[JSON.stringify(shot.plan),shot.id,tenant]);
       }
       let visual = ''; let mode = 'cheap_motion'; let critic: any = null; let warning = '';
+      // Every downstream provider call (I2V, critic, TTS, transcription) inherits the batch/reel/shot
+      // context so the AI call log and dashboard can attribute cost and latency to the exact shot.
+      const callContext = { runId, jobId, batchId: batch, reelId: reel, shotId: shot.id, shotVersion: shot.version };
       const videoModel: VideoModel = p.video_model ?? 'huggingface';
       const configured = videoModel !== 'photo' && videoOptions(this.config,readiness(this.config).canGenerateVideo)
         .some(option => option.id === videoModel);
       if (!templateFlow && shot.decision.mode === 'video' && configured) {
         for (let attempt=0;attempt<2;attempt++) {
           try {
-            visual = await this.media.genuine(tenant,reel,shot,source,attempt,videoModel);
+            visual = await this.media.genuine(tenant,reel,shot,source,attempt,videoModel,{...callContext,graphNode:'image_to_video'});
             await reportProgress(this.db,tenant,shot.id,'critic','Checking generated frames against the original product photo.');
-            critic = await this.media.critic(tenant,reel,shot,p,source,visual,attempt,p.model_selections?.critic);
+            critic = await this.media.critic(tenant,reel,shot,p,source,visual,attempt,p.model_selections?.critic,callContext);
             if (critic.verdict === 'pass') { mode = 'video'; break; }
             warning = `Critic ${critic.verdict}: ${critic.explanation}`; visual = '';
           } catch (error) {
@@ -179,7 +182,7 @@ export class Workflow {
         visual = `${source}.${shot.id}.motion.mp4`;
         await this.media.cheap(source,visual,shot.plan.durationSeconds);
       }
-      const composed = await this.media.composeShot(tenant,reel,shot,visual);
+      const composed = await this.media.composeShot(tenant,reel,shot,visual,{...callContext,graphNode:'compose_shot'});
       const asset = await this.media.asset(tenant,reel,shot.id,'shot',composed,{mode,critic,warning,source_asset:source});
       await this.db.query("UPDATE shots SET status='complete',asset_id=$1,actual_mode=$2,critic=$3 WHERE id=$4 AND tenant_id=$5",[asset,mode,JSON.stringify({result:critic,warning}),shot.id,tenant]);
       await reportProgress(this.db,tenant,shot.id,'complete','Shot complete. Waiting for final reel assembly.','complete');

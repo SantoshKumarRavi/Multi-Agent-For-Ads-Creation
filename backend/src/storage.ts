@@ -1,9 +1,13 @@
 import type { Config } from './config.js';
+import { delay } from './calls.js';
 
 class StorageError extends Error {
   // Preserve status/code so callers can tell a missing bucket from an actual permission/network failure.
   constructor(public status:number,public code:string) { super(`Supabase Storage request failed (HTTP ${status}${code?`, ${code}`:''})`); }
 }
+// Storage operations are idempotent (uploads upsert, downloads are reads), so transient 5xx/429
+// responses and network errors are retried with bounded backoff before failing the caller.
+const transient = (error: unknown) => !(error instanceof StorageError) || error.status === 429 || error.status >= 500;
 
 // Private Supabase Storage adapter owned by Media; keeps cloud file access on the backend.
 export class Storage {
@@ -15,12 +19,17 @@ export class Storage {
   private async request(path: string, init: RequestInit = {}) {
     const url = new URL(this.config.SUPABASE_URL);
     if (url.protocol !== 'https:' || !url.hostname.endsWith('.supabase.co')) throw new Error('Invalid Supabase project URL');
-    const response = await fetch(`${url.origin}/storage/v1/${path}`, {...init, headers: {...init.headers, apikey:this.config.SUPABASE_SECRET_KEY, Authorization:`Bearer ${this.config.SUPABASE_SECRET_KEY}`}, signal:AbortSignal.timeout(120000)});
-    if (!response.ok) {
-      const body=await response.json().catch(()=>({})) as {code?:string};
-      throw new StorageError(response.status,body.code||'');
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await fetch(`${url.origin}/storage/v1/${path}`, {...init, headers: {...init.headers, apikey:this.config.SUPABASE_SECRET_KEY, Authorization:`Bearer ${this.config.SUPABASE_SECRET_KEY}`}, signal:AbortSignal.timeout(120000)});
+        if (response.ok) return response;
+        const body=await response.json().catch(()=>({})) as {code?:string};
+        throw new StorageError(response.status,body.code||'');
+      } catch (error) {
+        if (attempt >= 3 || !transient(error)) throw error;
+        await delay(500 * 2 ** (attempt - 1));
+      }
     }
-    return response;
   }
   // Called by media startup migration; create the bucket if absent and reject public visibility.
   async ensureBucket() {

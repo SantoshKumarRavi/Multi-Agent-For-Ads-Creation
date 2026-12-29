@@ -160,6 +160,20 @@ test('worker without live provider access never claims queued jobs',async()=>{
     assert.deepEqual(row,{status:'queued',attempts:0,locked_by:null});
   } finally {worker?.stop();await f.db.close();}
 });
+// Transient Supabase Storage 5xx responses are retried with bounded backoff instead of failing a reel.
+test('storage retries transient 5xx responses and gives up after three attempts',async()=>{
+  const { Storage } = await import('../src/storage.js');
+  const config={NODE_ENV:'development',LOCAL_DEMO_MODE:'false',SUPABASE_URL:'https://example.supabase.co',SUPABASE_SECRET_KEY:'secret',SUPABASE_STORAGE_BUCKET:'bucket'} as any;
+  const storage=new Storage(config), realFetch=globalThis.fetch; let calls=0;
+  try {
+    globalThis.fetch=(async()=>{calls++; if(calls<3) return new Response('bad gateway',{status:520}); return new Response(new Uint8Array([1,2,3]),{status:200});}) as any;
+    const bytes=await storage.download('a/b.mp4');
+    assert.deepEqual([...bytes],[1,2,3]); assert.equal(calls,3);
+    calls=0;
+    globalThis.fetch=(async()=>{calls++; return new Response('boom',{status:503});}) as any;
+    await assert.rejects(()=>storage.download('a/b.mp4'),/HTTP 503/); assert.equal(calls,3);
+  } finally { globalThis.fetch=realFetch; }
+});
 // Pre-submission failures can retry because the provider could not have started an untracked generation.
 test('connection errors before submission retry safely and do not create uncertain calls',async()=>{
   const f=await fixture();try{
